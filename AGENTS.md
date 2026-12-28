@@ -4,14 +4,41 @@ Unworn is a headset simulated in software: a deterministic simulation of the har
 sensors, display, lens) and a real runtime on top of it (tracking, compositor), in TypeScript, with
 no run-time dependencies. [README.md](README.md) says what works today.
 
+## Using Unworn to test a WebXR app
+
+If you are here to run or test a WebXR page and not to change Unworn, this is all you need. It
+needs Node 22.12 or newer and Chrome, Chromium or Edge; nothing is downloaded.
+
+```bash
+npm install                                               # in this repository: builds dist/cli.mjs
+node dist/cli.mjs open http://localhost:5173/ --enter     # the page under test; clicks its XR button
+node dist/cli.mjs look --yaw 30                           # degrees; positive turns left
+node dist/cli.mjs click --target 0,1.3,-1                 # metres, in the page's own reference space
+node dist/cli.mjs screenshot --out view.png               # --view wearer | app | outside | page
+node dist/cli.mjs status                                  # JSON: session, head, hands, timing
+node dist/cli.mjs close
+```
+
+- `node dist/cli.mjs tools --json` lists every command with a JSON Schema of its arguments;
+  `node dist/cli.mjs <command> --help` describes one.
+- `node dist/cli.mjs mcp` is the same set of commands as an MCP server on standard input and output.
+- Simulated time moves only while a command runs. Use `wait --ms 500` to let an animation play.
+- Results are JSON on standard output. A mistake is a sentence on standard error with exit code 2;
+  errors thrown by the page come back in the result as `pageErrors`.
+- When it is unclear where things are, `screenshot --view outside` shows the room, the wearer and
+  the controllers from above.
+
+[docs/driving.md](docs/driving.md) is the full guide.
+
 ## Commands
 
-Requires Node 20.19 or newer.
+Requires Node 22.12 or newer.
 
 ```bash
 npm install
 npm run check        # types, formatting and tests: run before proposing a change
 npm test             # unit tests only (Vitest, Node, no browser or GPU needed)
+npm run test:browser # end-to-end tests in a real headless browser (needs Chrome, Chromium or Edge)
 npm run dev          # the explorer at http://localhost:4200
 npm run format       # Prettier
 ```
@@ -28,6 +55,8 @@ src/headset/    the runtime: app loop, compositor timing, tracker interface, mea
 src/tracking/   sensor data types, image processing, visual-inertial odometry
 src/webxr/      the WebXR Device API, on an abstract device (no DOM or WebGL needed)
 src/browser/    Unworn in a web page: installs the headset as the page's WebXR device
+src/control/    the commands that drive the wearer and the headset (look, walk, click, status…)
+cli/            the `unworn` command and MCP server: starts Chrome, puts Unworn into a page
 src/gl/         WebGL2 drawing
 site/           the explorer page, and example apps in site/examples/
 docs/           conventions.md (read first), and one document per stage
@@ -68,5 +97,8 @@ console.log(headset.registration, headset.timing);
 ```
 
 In the explorer page the same object is `window.headset`, so a browser automation script can drive
-it with `page.evaluate`. A command-line tool and a tool server are planned; see the roadmap in the
-README.
+it with `page.evaluate`.
+
+A new command for scripts and agents is one entry in `src/control/commands.ts`: a name, a
+description, a schema for its arguments and a function. The command-line tool, the MCP server and
+`unworn.command()` in the page all pick it up from there; add a row for it in `docs/driving.md`.

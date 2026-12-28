@@ -5,8 +5,9 @@
 > **Status: early, and moving.** What works today: the display pipeline (a simulated wearer in a
 > simulated room, see-through cameras, and a compositor with pose prediction, reprojection and lens
 > correction feeding a panel behind a lens, all on one simulated clock, with every stage switchable
-> and its effect measured), and a WebXR device, so that an unmodified WebXR app runs on the
-> simulated headset. The headset's own head tracker runs too, from a simulated inertial sensor and
+> and its effect measured), a WebXR device, so that an unmodified WebXR app runs on the simulated
+> headset, and a command-line tool and MCP server that open a WebXR page on it in headless
+> Chrome and drive the wearer. The headset's own head tracker runs too, from a simulated inertial sensor and
 > tracking cameras, with one stand-in left: the camera features are projected from the room, not yet
 > found in rendered images. The explorer starts with perfect tracking (the simulator's true head
 > pose) and has a menu to switch to the real tracker. See [what works today](#what-works-today) and
@@ -20,7 +21,7 @@ Unworn is being built to put the whole stack in the open:
 
 - **See how a headset works.** Every stage is a real implementation you can read, watch and take apart. Turn off reprojection and the picture smears when the head turns; turn off lens correction and straight lines bend.
 - **Test AR/VR apps with no headset.** Point a WebXR app at Unworn in place of a device and it runs as if someone were wearing one.
-- **Built for automation.** A command-line tool and a programming interface, so that test scripts and coding agents can move the head and hands, walk through a room, and read back what the app showed.
+- **Built for automation.** A command-line tool, an MCP server and a programming interface, so that test scripts and coding agents can move the head and hands, walk through a room, and read back what the app showed.
 - **Nothing to install to try it.** It runs in a browser tab.
 
 ## What works today
@@ -113,10 +114,12 @@ around, W A S D walk, Esc ends the session. A mixed-reality headset offers `imme
 `immersive-vr`, with the app's picture laid over the camera video or over black; the glasses add
 its light to the room, inside their small field of view.
 
-For a test or a coding agent, `install()` returns the object that is also `window.unworn`: the
-whole headset (`unworn.headset`: the wearer's head and hands, every switch, the measurements) and,
-with `install({ clock: 'manual' })`, a clock that moves only when the script calls
-`unworn.advance(ms)`, so a run sees the same frames every time.
+`install()` returns the object that is also `window.unworn`: commands for a script
+(`await unworn.command('look', { yaw: 30 })`, `unworn.screenshot()`), the whole headset underneath
+them (`unworn.headset`: the wearer's head and hands, every switch, the measurements) and, with
+`install({ clock: 'manual' })`, a clock that moves only while a command runs, so a run sees the
+same frames every time. A page with no build step loads the same thing with one script tag,
+`<script src="unworn.js"></script>`; `npm run build:lib` writes that file to `dist/`.
 
 What the app gets: both eyes' views and projection, `viewer`, `local`, `local-floor`,
 `bounded-floor` and `unbounded` reference spaces, two controllers with trigger, squeeze, thumbstick
@@ -125,11 +128,56 @@ room's floor, walls and table. Hit tests and controller poses come from the simu
 the room and the hands (labelled stand-ins, until the headset maps the room and tracks its
 controllers itself). Not offered yet: hand tracking, anchors, planes, depth, layers.
 
-Checked so far with three.js r188 in Chrome. A-Frame, Babylon.js and `<model-viewer>` have not been
-tried yet: reports and fixes are welcome. Packaging is also to come, so that a page can load
-Unworn with one script tag; today the import above is from a checkout of this repository.
+Checked so far with three.js r188 and a page written straight against WebXR and WebGL, in Chrome.
+A-Frame, Babylon.js and `<model-viewer>` have not been tried yet: reports and fixes are welcome.
+Unworn is not on npm or a CDN yet; today it is built from a checkout of this repository.
 [docs/webxr.md](docs/webxr.md) lists every interface and feature, what is not implemented, and
 where the layer differs from a browser.
+
+### Drive it from a shell, a test or a coding agent
+
+The `unworn` command opens a WebXR page on the simulated headset in headless Chrome, with nothing
+added to the page, and drives the wearer:
+
+```bash
+npm install && npm link                        # in a checkout; builds the command
+unworn open http://localhost:5173/ --enter     # your page; clicks its "Enter XR" button
+unworn look --yaw 30                           # turn the head
+unworn click --target 0,1.3,-1                 # point a controller there and pull the trigger
+unworn screenshot --out view.png               # what the wearer sees
+unworn status                                  # head, hands, session, timing: as JSON
+unworn close
+```
+
+![Commands in a shell, and the two pictures they produced: the wearer's view of a three.js app in the simulated room, and the room from outside with the wearer in it](docs/images/driving.jpg)
+
+`unworn mcp` serves the same commands to an agent as a
+[Model Context Protocol](https://modelcontextprotocol.io/) server:
+
+```json
+{
+  "mcpServers": { "unworn": { "command": "node", "args": ["/path/to/unworn/dist/cli.mjs", "mcp"] } }
+}
+```
+
+What makes it fit for tests and agents:
+
+- **Points are in the app's own coordinates**, the WebXR reference space the page asked for, so a
+  position can be copied from the app's code and a result compared with it.
+- **Time moves only while a command runs**, and everything random comes from a seed: the same
+  commands give the same poses and the same frames however fast the machine is, and on one machine
+  the same pictures.
+- **The wearer is a body**: the head turns as fast as a neck does, the hands reach as far as an arm,
+  and walking stops at the furniture. The app is woken for every frame of the display with a
+  predicted pose, as on a device.
+- **It answers in sentences.** A wrong argument, a missing button or an error thrown by the page
+  comes back saying what happened and what to change.
+- **Pictures from three places**: through the lens, the app's own frame, and the room from outside.
+
+It needs Node 22.12 or newer and Chrome, Chromium or Edge; it downloads nothing and has no
+dependencies. [docs/driving.md](docs/driving.md) has every command, the MCP details and the ways to
+use it from an existing browser test. The tests behind this section run a real browser
+([`cli/end-to-end.browser.ts`](cli/end-to-end.browser.ts), `npm run test:browser`).
 
 ### The head tracker
 
@@ -211,13 +259,38 @@ once, when tracking starts, so that the demo's content has a place to be.
       still at rest and comes back to the same place (in progress), tests on recorded data sets.
 - [ ] **WebXR device.** Done: the WebXR Device API with the gamepad, augmented-reality, hit-test
       and hand-input modules, written from the specifications; the headset as its device; a
-      three.js example. To come: a single file to load with one script tag, checks against A-Frame,
+      three.js example; a single file to load with one script tag. To come: checks against A-Frame,
       Babylon.js and the Immersive Web samples, hand input from the headset, anchors and planes.
-- [ ] **Automation.** A command-line tool and a tool server for scripts and coding agents: move the
-      head and hands, walk through a room, read back what was shown and how well it held.
+- [ ] **Automation.** Done: commands that move the head and hands, walk through the room and read
+      back what was shown, as a command-line tool, an MCP server and a page interface, driving
+      headless Chrome with reproducible time. To come: a package on npm, a library entry point for
+      Node test suites, recording a run as a video, rooms of your own.
 - [ ] **Room mapping** and **hand tracking.**
 
 Help is welcome on every line of this list, including the ones in progress.
+
+## Related projects
+
+Unworn is one of several ways to work on XR without a headset on, and the others may suit you
+better:
+
+- [Immersive Web Emulation Runtime](https://github.com/meta-quest/immersive-web-emulation-runtime)
+  (IWER) is a WebXR runtime in TypeScript that emulates a headset in the page, with poses and input
+  set directly; the Immersive Web Emulator browser extension is built on it. The
+  [Immersive Web SDK](https://developers.meta.com/horizon/documentation/iwsdk/ai/) builds on it
+  too, and its development server includes an MCP server with which a coding agent drives the
+  emulated headset, or a Quest plugged into the computer. Reach for these when you build with that
+  SDK, or when direct control of poses and input is what you need.
+- [ILLIXR](https://github.com/ILLIXR/ILLIXR) is a modular open-source XR system and research
+  testbed in native code, whose components (tracking, reprojection, audio and others) can be
+  swapped.
+- [Monado](https://monado.freedesktop.org/) is an open-source OpenXR runtime for real devices.
+
+What Unworn adds is the device beneath the API, in a browser tab: simulated sensors, a tracker that
+works from them, a compositor with real timing, a lens. An app run on it gets poses that are
+predictions, frames that can arrive late, and a picture that goes through reprojection and the
+lens; every one of those stages can be switched off, measured and read; and time is simulated, so
+a run repeats exactly. It takes a WebXR page by its address, whatever the page was built with.
 
 ## Contributing
 
@@ -232,6 +305,8 @@ cd unworn
 npm install
 npm test
 ```
+
+Coding agents: [AGENTS.md](AGENTS.md) and [llms.txt](llms.txt) are written for you.
 
 ## License
 

@@ -1,0 +1,224 @@
+# Driving the headset: scripts, the command line and MCP
+
+Unworn can run a WebXR page with nobody at the controls. A script, a command in a shell or a coding
+agent opens the page on the simulated headset, moves the wearer's head and hands, and reads back
+what the app showed, as pictures and as numbers. No headset, no changes to the page.
+
+There are three ways in, and they offer the same commands:
+
+| Way in                                      | For                                                          |
+| ------------------------------------------- | ------------------------------------------------------------ |
+| [The `unworn` command](#the-command-line)   | a shell, a CI job, an agent that runs shell commands         |
+| [The MCP server](#the-mcp-server)           | an agent that uses tools through the Model Context Protocol  |
+| [`window.unworn` in the page](#in-the-page) | a test that already drives a browser (Playwright, Puppeteer) |
+
+The first two need Chrome, Chromium or Edge on the machine, and Node 22.12 or newer. Nothing is
+downloaded: the browser is found where it is installed (also one that Playwright or Puppeteer
+installed), or named with the environment variable `CHROME_PATH`.
+
+Until the first release on npm, build from a checkout:
+
+```bash
+git clone https://github.com/jasonbhalla/unworn.git
+cd unworn
+npm install          # also builds dist/cli.mjs and dist/unworn.js
+npm link             # optional: makes the `unworn` command available everywhere
+```
+
+Without `npm link`, write `node /path/to/unworn/dist/cli.mjs` wherever `unworn` appears below.
+
+## A first run
+
+With a WebXR page being served somewhere, say at `http://localhost:5173/`:
+
+```bash
+unworn open http://localhost:5173/ --enter     # open it on a mixed-reality headset; click its XR button
+unworn look --yaw 30                           # turn the head 30° to the left
+unworn click --target 0,1.3,-1                 # point the right controller at a point and pull the trigger
+unworn screenshot --out view.png               # what the wearer sees now
+unworn status                                  # where the head and hands are, the session, the timing
+unworn close
+```
+
+Every command prints its result as JSON and returns when what it asked for has happened. A wrong
+argument is answered with a sentence that says what to change, and exit code 2.
+
+This repository has a page to try it on: `npm run dev`, then
+`unworn open http://localhost:4200/examples/three/ --enter`.
+
+## How it behaves
+
+**The page is not changed.** Unworn is put into the page before any of its scripts run, as its
+WebXR device: `navigator.xr`, sessions, views, controllers. The page starts its session the way it
+always does, and `enter_xr` clicks its own button, as a person would.
+
+**Time moves only while a command runs.** The simulation has its own clock. `look`, `walk`, `click`
+and the rest let it run for as long as the motion takes (a head does not turn in no time) and stop
+it again; `wait` lets it run for a given time. Between commands nothing moves, however long the
+gap. The page is woken for every frame of the display in that time, 90 a second on the headsets,
+each with the head pose a device would predict for it. `performance.now()` in the page reads the
+same clock, so an app that times its animation with it moves in step.
+
+**The same commands give the same run.** The wearer's sway, the sensors' noise and the hands'
+tremor come from a seed, not from chance, and nothing depends on how fast the machine is. Two runs
+of the same commands on the same page give the same poses, the same frames and, on the same
+machine, the same pictures (the test suite checks this). `--seed` changes the run.
+
+**Points are in the page's own coordinates.** A point given to a command, and every position in a
+result, is in the WebXR reference space the page asked for (`local-floor` for three.js, A-Frame and
+Babylon.js by default), so `--target 0,1.3,-1` means what `new Vector3(0, 1.3, -1)` means in the
+app. `--space world` gives a point in the simulated room, and `--space local` or `local-floor`
+names a reference space whatever the page uses. Lengths are metres, angles degrees; positive yaw
+turns left, positive pitch looks up. (A page that moves the wearer with an offset reference space,
+as a teleport does, is not followed: points stay in the space as first asked for.)
+
+**The wearer is a body, not a camera.** The head turns about the neck with limits on how fast, the
+hands hang from shoulders and reach only an arm's length, and walking stops short of walls and
+furniture (`walk` says so with `"blocked": true`). To put the head somewhere, walk there.
+
+**Errors come to you.** What the page writes to its console as an error, and what it throws, is
+added to the result of whichever command was running (`pageErrors`); `console` returns the log.
+
+## The commands
+
+`unworn tools` prints all of them with every argument, and `unworn tools --json` prints the same as
+JSON Schema.
+
+| Command              | What it does                                                                                                                                                                      |
+| -------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `open`               | Open a page in a browser of its own, with the simulated headset as its WebXR device. `--device mixed-reality`, `virtual-reality` or `glasses`; `--enter` also starts the session. |
+| `close`              | Close the page and the browser.                                                                                                                                                   |
+| `enter_xr`           | Start the page's XR session by clicking its button, found by its name or its words; `--text` or `--selector` names another.                                                       |
+| `exit_xr`            | End the session from the device's side.                                                                                                                                           |
+| `status`             | The session, head, hands, tracking error, registration, timing, stage switches and the room, as numbers.                                                                          |
+| `wait`               | Let simulated time pass.                                                                                                                                                          |
+| `look`               | Turn the head by an angle.                                                                                                                                                        |
+| `look_at`            | Turn the head to look at a point.                                                                                                                                                 |
+| `walk`               | Walk by a distance (`--forward`, `--right`) or to a point on the floor (`--to x,z`).                                                                                              |
+| `set_height`         | Crouch or stand.                                                                                                                                                                  |
+| `shake_head`         | Shake or nod quickly, and report how well content stayed in place.                                                                                                                |
+| `point`              | Point a controller at a point and keep it there.                                                                                                                                  |
+| `reach`              | Move a hand to a point, as far as the arm reaches.                                                                                                                                |
+| `rest_hand`          | Lower a hand, or hold it ready in front of the body.                                                                                                                              |
+| `click`              | Press a control and let go; with `--target`, point there first. The trigger is WebXR's `select`.                                                                                  |
+| `press`, `release`   | Hold a control down, and let go: for dragging.                                                                                                                                    |
+| `thumbstick`         | Tilt a thumbstick and hold it.                                                                                                                                                    |
+| `set_stages`         | Switch stages of the headset's display path on or off (reprojection, lens correction…).                                                                                           |
+| `set_app_frame_time` | Set how long the app is taken to need for a frame, to see it at a low frame rate.                                                                                                 |
+| `screenshot`         | A picture: `--view wearer` (through the lens), `app` (the frame the page drew), `outside` (the room with the wearer in it) or `page` (the browser window).                        |
+| `evaluate`           | Run JavaScript in the page and return its value.                                                                                                                                  |
+| `console`            | What the page wrote to its console, and its errors.                                                                                                                               |
+
+`enter_xr` looks first for the buttons that three.js makes (checked) and for the names that
+A-Frame, Babylon.js and `<model-viewer>` give theirs (not yet checked against those libraries),
+then for any button whose words say "enter", "start" or the like with "VR", "AR" or "XR". When it
+finds none, it lists the buttons that are on the page.
+
+`screenshot --view outside` is the one to reach for when it is not clear where things are: it shows
+the room from above, the wearer, where the headset is looking and where the controllers point.
+
+`status` reports, among the rest, `registration`: how far a virtual point pinned to the room is
+shown from its place, as an angle at the eye in arcminutes, over the last second. It is the measure
+of how steady the app's content looks to the wearer, and what `set_stages` and `set_app_frame_time`
+change. It is measured at a point on the room's table while the wearer can see it, and otherwise at
+the point of the room in the middle of their view (`measuredAt` says where).
+
+## The command line
+
+`unworn open` starts a small background process that keeps the browser, and each later command
+hands it one request over a local socket (a file only this user can reach; nothing listens on the
+network). `unworn close` ends it, and it ends by itself after half an hour of no use.
+
+- `--session <name>` on any command keeps several pages apart, each with its own browser. The
+  environment variable `UNWORN_SESSION` sets it for a whole shell.
+- `--some-name` is the argument `someName`. A point is three numbers with commas: `--target 0,1.3,-1`.
+  `--json '{"yaw": 30}'` gives all the arguments at once.
+- `--headed` on `open` shows the browser window, with the wearer's view over the page, to watch a
+  run. `--clock realtime` lets time follow the clock while watching.
+- `--software` on `open` draws in software even where there is a graphics card: slower, and
+  independent of the card and its driver. Without it the graphics card is used if there is one that
+  works, and software otherwise, as on most CI machines.
+
+If the browser will not start, the message carries the browser's own words. In a container, Chrome
+often cannot set up its sandbox; in one that you trust, `UNWORN_CHROME_ARGS=--no-sandbox` passes
+that switch (or any others) to the browser.
+
+## The MCP server
+
+`unworn mcp` serves the same tools over the [Model Context Protocol](https://modelcontextprotocol.io/)
+on standard input and output. For clients that are set up with a JSON file:
+
+```json
+{
+  "mcpServers": {
+    "unworn": {
+      "command": "node",
+      "args": ["/path/to/unworn/dist/cli.mjs", "mcp"]
+    }
+  }
+}
+```
+
+and for Claude Code: `claude mcp add unworn -- node /path/to/unworn/dist/cli.mjs mcp`.
+
+Each tool is one of the commands above, with the same arguments. `open` returns the id of the page,
+and every other tool takes an optional `page` to say which one; left out, it is the page opened
+last. `screenshot` returns the picture as an image. A tool that cannot do what was asked answers
+with `isError` and a sentence that says what to change.
+
+The server is written against the specification with no SDK
+([`cli/mcp.ts`](../cli/mcp.ts)) and speaks both forms of the protocol: revision 2026-07-28, where
+every request carries its version and `server/discover` describes the server, and the revisions
+from 2024-11-05 to 2025-11-25, which open with `initialize`.
+
+## In the page
+
+A test that already has a browser can use the same commands from inside the page. Load
+`dist/unworn.js` before the page's own scripts (with Playwright,
+`await page.addInitScript({ path: 'dist/unworn.js' })` after setting `window.UNWORN_OPTIONS`), or
+put it in the page:
+
+```html
+<script src="unworn.js" data-clock="manual" data-device="mixed-reality"></script>
+```
+
+or, with a bundler, `import { install } from './dist/unworn.mjs'` and call
+`install({ clock: 'manual' })` before the app asks for `navigator.xr`. Then, in the page:
+
+```js
+await unworn.command('look', { yaw: 30 });
+await unworn.command('click', { target: [0, 1.3, -1] });
+const status = await unworn.command('status');
+const picture = unworn.screenshot({ view: 'wearer' }); // a data URL
+unworn.commands; // every command with the JSON Schema of its arguments
+```
+
+`unworn.headset` is the whole simulated headset, for anything the commands do not reach: the
+wearer, the hands, the tracker, every measurement. Options of `install()` are documented in
+[`src/browser/unworn.ts`](../src/browser/unworn.ts).
+
+Without `clock: 'manual'`, time follows the display, the wearer's view is shown over the page
+during a session, and the mouse and keyboard move the wearer: the mouse points the right controller
+and clicks its trigger, right-drag or the arrow keys look around, W A S D walk, Esc ends the
+session.
+
+## In a test suite
+
+The command line and MCP server are thin layers over one class, `HeadsetPage`
+([`cli/page.ts`](../cli/page.ts)), which starts the browser and talks to it over the Chrome
+DevTools Protocol with no dependencies. Until it is published as a package, the end-to-end tests of
+this repository show it in use: [`cli/end-to-end.browser.ts`](../cli/end-to-end.browser.ts) opens a
+small WebXR page, turns the head, clicks, and checks the colours in the pictures.
+
+## What is simulated, and what is not
+
+The page is given what a device would give it: poses that are predictions for the moment the frame
+will be shown, frames at the display's rate, controllers on arms. With `--tracking vio` the head
+pose comes from the headset's own tracker, working from simulated cameras and an inertial sensor,
+and carries its error (millimetres, and tenths of a degree); the default gives the page the exact
+pose, which is what a test of an app usually wants. [The README](../README.md#what-works-today)
+lists the stand-ins that remain, and [docs/webxr.md](webxr.md) what the WebXR layer does and does
+not offer.
+
+Not there yet: hand tracking as input (controllers only), recording a run as a video, and starting
+a session on a page that has no button to click (use `evaluate` to call the page's own code).

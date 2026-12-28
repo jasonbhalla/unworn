@@ -20,11 +20,13 @@ You do not need a headset. Everything runs in a browser and in Node.
   Comment on an issue (or open one) before starting something large so that two people do not
   build the same thing.
 - **Test your own WebXR app against it** and report where Unworn behaves differently from a real
-  device.
+  device. [docs/driving.md](docs/driving.md) shows how to open a page on the simulated headset
+  from a shell; reports from A-Frame, Babylon.js and `<model-viewer>` pages, and from Linux and
+  Windows, are especially useful, since those have not been tried yet.
 
 ## Getting set up
 
-Requires Node 20.19 or newer.
+Requires Node 22.12 or newer.
 
 ```bash
 git clone https://github.com/jasonbhalla/unworn.git
@@ -35,8 +37,10 @@ npm test         # unit tests
 npm run check    # types, formatting and tests
 ```
 
-The tests need no browser and no GPU: the simulation, the headset's timing and its measurements
-are plain TypeScript, and only drawing uses WebGL.
+The unit tests need no browser and no GPU: the simulation, the headset's timing and its
+measurements are plain TypeScript, and only drawing uses WebGL. `npm run test:browser` runs the
+end-to-end tests, which open a small WebXR page in headless Chrome (or Chromium, or Edge) and need
+one of them installed.
 
 ## How the code is organised
 
@@ -48,6 +52,8 @@ src/headset/    the runtime: app loop, compositor timing, tracker interface, mea
 src/tracking/   image processing and visual-inertial odometry
 src/webxr/      the WebXR Device API, written from the specifications, on an abstract device
 src/browser/    Unworn in a web page: the headset as the page's WebXR device
+src/control/    the commands that drive the wearer and the headset (look, walk, click, status…)
+cli/            the `unworn` command and MCP server: starts Chrome and puts Unworn into a page
 src/gl/         WebGL2 drawing: the room, the compositor's passes, the wearer's view
 site/           the explorer (the page you open) and example apps (site/examples/)
 docs/           how each stage works, and the conventions everything shares

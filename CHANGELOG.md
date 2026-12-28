@@ -7,6 +7,14 @@ versions will follow [Semantic Versioning](https://semver.org/) once there is a 
 
 ### Changed
 
+- Node 22.12 or newer is required (was 20.19).
+- `unworn.snapshot()` in the page is now `unworn.screenshot(options)`, with a choice of view, eye,
+  width and format.
+- With `clock: 'manual'`, the page's `performance.now()` reads simulated time
+  (`pageTime: 'real'` keeps the real clock).
+- Registration is measured only at a point the wearer can see. While the point on the table is
+  outside the lens's view or hidden, the point of the room in the middle of the view is measured in
+  its place (`headset.registrationPoint`); it used to report an angle for a point off the display.
 - The simulated wearer's head now turns about the top of the neck, so turning it carries the eyes
   and the headset sideways as on a person, and its motion has no jolts: it slows to a stop short of
   walls and furniture, and the gaze has a ceiling on angular acceleration. Measured registration
@@ -21,6 +29,20 @@ versions will follow [Semantic Versioning](https://semver.org/) once there is a 
 
 ### Added
 
+- Driving the headset from outside the page. One set of commands (`src/control/`: `look`,
+  `look_at`, `walk`, `point`, `reach`, `click`, `press`, `thumbstick`, `shake_head`, `wait`,
+  `status`, `set_stages` and more, each with a JSON Schema for its arguments) is offered three
+  ways: `unworn.command()` in the page, the `unworn` command-line tool, and an MCP server
+  (`unworn mcp`). The command-line tool opens a WebXR page in headless Chrome with the simulated
+  headset as its device, without changing the page, clicks the page's own XR button, and returns
+  pictures of the wearer's view, the app's frame, the room from outside and the browser window.
+  Simulated time moves only while a command runs, and the page's `performance.now()` follows it,
+  so a run repeats exactly. The browser is driven over the DevTools debugging pipe and the MCP
+  server is written against the specification (revision 2026-07-28 and the earlier revisions),
+  both with no dependencies. See `docs/driving.md`.
+- `dist/unworn.js`, a single file that puts Unworn on a page with one script tag, and
+  `dist/unworn.mjs` for bundlers (`npm run build:lib`).
+- End-to-end tests in a real browser (`npm run test:browser`).
 - Depth correction of the camera video. A simulated depth sensor (`src/sim/depth-camera.ts`:
   128 × 128 readings in whole millimetres, noise that grows with distance, a range limit) gives the
   compositor a depth image with every video frame, and the compositor moves each part of the video
