@@ -1,12 +1,14 @@
 /**
- * A device profile: the numbers that describe one headset's display, optics
- * and timing.
+ * A device profile: the numbers that describe one headset's display, optics,
+ * timing and tracking sensors.
  *
  * The profiles here are generic: plausible values for a class of device, not
  * measurements of a particular product. Profiles measured from real hardware,
  * with their sources, are welcome contributions.
  */
 
+import { CONSUMER_MEMS_IMU } from '../sim/imu.js';
+import type { ImuNoiseModel } from '../tracking/types.js';
 import { GREEN, lensDistort, type LensModel } from './lens.js';
 
 /**
@@ -23,6 +25,23 @@ export interface FovTangents {
   right: number;
   up: number;
   down: number;
+}
+
+/** A camera the head tracker sees the room through. */
+export interface TrackingCamera {
+  name: string;
+  /**
+   * Where the camera is in the head's frame (origin midway between the eyes):
+   * position in metres and orientation as a quaternion. It looks along its −Z.
+   */
+  position: [number, number, number];
+  orientation: [number, number, number, number];
+  /** Image size, pixels. */
+  width: number;
+  height: number;
+  /** Horizontal field of view, radians. */
+  fov: number;
+  lens: 'pinhole' | 'fisheye';
 }
 
 /**
@@ -85,6 +104,38 @@ export interface DeviceProfile {
     /** From mid-exposure to the frame being ready for the compositor, ms. */
     latencyMs: number;
   };
+
+  /** The sensors the head tracker works from. */
+  tracking: {
+    /** The inertial sensor: where it is in the head's frame, and how noisy it is. */
+    imu: {
+      position: [number, number, number];
+      orientation: [number, number, number, number];
+      noise: ImuNoiseModel;
+    };
+    cameras: TrackingCamera[];
+    /** Exposures a second; the cameras expose together. */
+    rateHz: number;
+    /** From mid-exposure to the features of a frame reaching the tracker, ms. */
+    latencyMs: number;
+  };
+}
+
+/**
+ * A forward-facing pair of tracking cameras `baseline` metres apart, on the
+ * front of a device whose face is `forward` metres in front of the eyes.
+ */
+function stereoPair(baseline: number, forward: number, fovDegrees: number): TrackingCamera[] {
+  const camera = (name: string, x: number): TrackingCamera => ({
+    name,
+    position: [x, -0.01, -forward],
+    orientation: [0, 0, 0, 1],
+    width: 640,
+    height: 480,
+    fov: (fovDegrees * Math.PI) / 180,
+    lens: 'pinhole',
+  });
+  return [camera('left', -baseline / 2), camera('right', baseline / 2)];
 }
 
 /** The field of view the lens shows through the panel, for one eye. */
@@ -143,6 +194,12 @@ export const mixedRealityHeadset: DeviceProfile = {
   eyeBuffer: { width: 1280, height: 1280, margin: 0.06 },
   compositor: { leadMs: 3.0 },
   passthrough: { rateHz: 90, width: 1024, height: 1024, latencyMs: 12 },
+  tracking: {
+    imu: { position: [0.01, 0.015, -0.05], orientation: [0, 0, 0, 1], noise: CONSUMER_MEMS_IMU },
+    cameras: stereoPair(0.1, 0.07, 100),
+    rateHz: 30,
+    latencyMs: 15,
+  },
 };
 
 /** The same headset with the cameras off: virtual reality. */
@@ -174,6 +231,13 @@ export const seeThroughGlasses: DeviceProfile = {
   eyeBuffer: { width: 1280, height: 960, margin: 0.12 },
   compositor: { leadMs: 3.0 },
   passthrough: { rateHz: 60, width: 640, height: 480, latencyMs: 12 },
+  tracking: {
+    // Cameras at the hinges of the frame, further apart than a headset's.
+    imu: { position: [0.0, 0.01, -0.02], orientation: [0, 0, 0, 1], noise: CONSUMER_MEMS_IMU },
+    cameras: stereoPair(0.13, 0.02, 90),
+    rateHz: 30,
+    latencyMs: 20,
+  },
 };
 
 export const deviceProfiles = {

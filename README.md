@@ -6,8 +6,9 @@
 > simulated room, see-through cameras, and a compositor with pose prediction, reprojection and lens
 > correction feeding a panel behind a lens, all on one simulated clock, with every stage switchable
 > and its effect measured), and a WebXR device, so that an unmodified WebXR app runs on the
-> simulated headset. The head tracker's estimator is written and measured, and not yet connected:
-> head tracking still reads the simulator's true head pose, a labelled stand-in. See
+> simulated headset. The headset's own head tracker runs too, from a simulated inertial sensor and
+> tracking cameras, with one stand-in left: the camera features are projected from the room, not yet
+> found in rendered images. The explorer still shows the simulator's true head pose by default. See
 > [what works today](#what-works-today) and the [roadmap](#roadmap).
 
 ## The idea
@@ -62,7 +63,7 @@ corrected for the head's rotation, and not yet for its change of position, which
 the virtual-reality headset, which has no cameras to wait for, the same shake leaves 0.6′.
 
 These numbers isolate the display path: they are measured with perfect head tracking (the stand-in),
-and a real tracker adds its own error. They come from the test suite
+and a real tracker adds its own error ([below](#the-head-tracker)). They come from the test suite
 ([`src/headset/headset.test.ts`](src/headset/headset.test.ts)), which runs the whole pipeline with no
 browser and no GPU; [docs/display-pipeline.md](docs/display-pipeline.md) explains each stage and how
 the measurement is made.
@@ -138,9 +139,28 @@ thrown out. On a 60-frame stereo sequence of rendered images the positions it re
 and without it, and what it cannot do; so far it has been measured on rendered views of textured
 planes only.
 
-What is not done: the two halves have each been measured on their own, the filter on simulated
-feature tracks and the feature tracker on rendered images, and they are not yet joined to each
-other or to the headset in the explorer.
+**In the headset.** `new Headset({ tracking: 'vio' })` runs the filter as the headset's head
+tracker ([`src/headset/vio-tracker.ts`](src/headset/vio-tracker.ts)). An inertial sensor rides on
+the wearer's head and reports what a real one would, 1000 times a second, with its noise and
+biases; a stereo pair of tracking cameras exposes 30 times a second, and what they follow reaches
+the filter 15 ms later. The tracker needs the head still for half a second to start, shows no
+virtual content until it has, and from then on every pose the compositor and the app use is its
+own estimate, so its error is in the picture and in the measurements.
+
+Measured with the virtual-reality profile, over three seeds: it starts 0.5 to 0.8 s after
+switch-on; in the first seconds it is off by 5 to 20 mm and up to 0.5°, because the tilt of the
+head and the accelerometer's bias cannot be told apart until the head has turned; after the wearer
+has looked around, orientation is within 0.2°; through a shake and a walk round the room the worst
+position error is 11 to 37 mm; standing still for 30 s it wanders by up to 36 mm, since odometry
+has no map to hold on to. A virtual object 2 m away is then 5 to 15′ off its mark during a shake,
+against 0.6′ with perfect tracking: the tracker, not the display path, is now what moves it. Keeping
+landmarks in the filter's state is the next step for that.
+
+Two stand-ins remain in this mode, and the code names both. The camera features are projected
+from points scattered over the room's surfaces, hidden when something is in the way and given
+pixel noise ([`src/sim/emulated-front-end.ts`](src/sim/emulated-front-end.ts)), not yet found by
+the feature tracker in rendered camera images. And the tracker's frame is lined up with the room
+once, when tracking starts, so that the demo's content has a place to be.
 
 ## Roadmap
 
@@ -153,14 +173,16 @@ other or to the headset in the explorer.
 - [ ] **Explorer.** Done: switches for every stage, live measurements, scripted head motion, slow
       motion, three devices, the room seen from outside with the wearer and their hands in it. To
       come: a timeline of each frame's journey, both eyes side by side.
-- [ ] **Sensors.** Done: a simulated inertial unit with white noise and wandering bias; pinhole and
-      fisheye camera models. To come: tracking cameras that see the room, with realistic exposure
-      and timing.
-- [ ] **Head tracking.** Done: the visual-inertial odometry filter, measured on simulated feature
-      tracks; finding and following features in camera images, measured on rendered images. To
-      come: the two joined and running inside the headset in place of the stand-in (in progress),
-      landmarks kept in a map so that the head holds still at rest and comes back to the same
-      place, tests on recorded data sets.
+- [ ] **Sensors.** Done: an inertial sensor on the wearer's head with white noise and wandering
+      bias; pinhole and fisheye camera models; tracking cameras described in each device profile;
+      ray casting against the room. To come: tracking camera images rendered from the room, with
+      realistic exposure and timing.
+- [ ] **Head tracking.** Done: the visual-inertial odometry filter; finding and following features
+      in camera images, measured on rendered images; the filter running inside the headset on its
+      simulated sensors, with camera features projected from the room. To come: the feature tracker
+      working on the headset's own camera images, the tracker in the explorer, landmarks kept in a
+      map so that the head holds still at rest and comes back to the same place (in progress),
+      tests on recorded data sets.
 - [ ] **WebXR device.** Done: the WebXR Device API with the gamepad, augmented-reality, hit-test
       and hand-input modules, written from the specifications; the headset as its device; a
       three.js example. To come: a single file to load with one script tag, checks against A-Frame,

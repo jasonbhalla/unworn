@@ -30,6 +30,16 @@ export interface HeadTracker {
   readonly worldFromLocal: Pose;
   /** The height of the floor in the `local` frame (its y), as far as the tracker knows. */
   readonly floorY: number;
+  /**
+   * False while the tracker has no pose to give: before it has started, or
+   * when it has lost its way. A tracker without this property always has one.
+   */
+  readonly tracking?: boolean;
+  /**
+   * Called at every step of the simulation, after the wearer has moved: the
+   * moment for a real tracker to read its sensors.
+   */
+  step?(nowNs: number): void;
 }
 
 /** A tracker that reads the true head pose from the simulator. Not a real tracker. */

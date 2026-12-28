@@ -42,6 +42,12 @@ versions will follow [Semantic Versioning](https://semver.org/) once there is a 
   anchor patches against drift, forward-backward and epipolar (two-point RANSAC) checks, and
   stereo matching for any camera models. Measured on rendered images. See
   `docs/feature-tracking.md`.
+- The head tracker running inside the headset: `new Headset({ tracking: 'vio' })`. An inertial
+  sensor on the wearer's head (`HeadImu`), tracking cameras in each device profile, ray casting
+  against the room, landmarks on its surfaces, an emulated camera front end that reports where the
+  cameras would see them (together `TrackingSensors`, the simulator's side), and `VioHeadTracker`,
+  which is handed their output, feeds the filter and answers the runtime's pose queries. `Headset.trackingError` measures it against the truth. Until the tracker has
+  started, app frames are not shown and a WebXR page gets no viewer pose.
 - A simulated inertial sensor with white noise and bias random walk, and pinhole
   (radial-tangential) and fisheye (Kannala–Brandt) camera models.
 - Device profiles: a mixed-reality headset, a virtual-reality headset and see-through glasses.

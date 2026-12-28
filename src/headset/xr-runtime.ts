@@ -80,6 +80,8 @@ export class HeadsetRuntime implements XRRuntime, AppClient {
   /** The page's tracking origin in the head tracker's local frame. */
   private readonly localFromOrigin: Pose = pose.identity();
   private originHeight = 0;
+  /** True from the start of a session until the tracker has a pose to fix the origin by. */
+  private originPending = false;
   /** The app frame the page is drawing now, while its callbacks run. */
   private drawing: AppFrame | null = null;
   private passthroughBefore = true;
@@ -231,18 +233,26 @@ export class HeadsetRuntime implements XRRuntime, AppClient {
     this.framesBegun = 0;
     this.framesSubmitted = 0;
 
-    // The origin: where the head is believed to be now, level, facing the way it faces.
-    const head = h.tracker.poseAt(h.nowNs, false);
-    const forward = quat.rotate(head.q, [0, 0, -1]);
-    const yaw = Math.atan2(-forward[0], -forward[2]);
-    pose.copy(pose.pose(head.p, quat.fromYawPitchRoll(yaw, 0, 0)), this.localFromOrigin);
-    this.originHeight = head.p[1] - h.tracker.floorY;
+    // The origin is fixed as soon as the tracker knows where the head is.
+    this.originPending = true;
+    if (h.tracker.tracking !== false) this.fixOrigin();
 
     // A session that covers the whole view hides the cameras' video.
     this.passthroughBefore = h.showPassthrough;
     h.showPassthrough = this.environmentBlendMode(mode) !== 'opaque';
     h.app = this;
     this.options.onSession?.(mode);
+  }
+
+  /** The origin: where the head is believed to be now, level, facing the way it faces. */
+  private fixOrigin(): void {
+    const h = this.headset;
+    const head = h.tracker.poseAt(h.nowNs, false);
+    const forward = quat.rotate(head.q, [0, 0, -1]);
+    const yaw = Math.atan2(-forward[0], -forward[2]);
+    pose.copy(pose.pose(head.p, quat.fromYawPitchRoll(yaw, 0, 0)), this.localFromOrigin);
+    this.originHeight = head.p[1] - h.tracker.floorY;
+    this.originPending = false;
   }
 
   endSession(): void {
@@ -270,13 +280,15 @@ export class HeadsetRuntime implements XRRuntime, AppClient {
   drawFrame(frame: AppFrame): number | void {
     const hooks = this.hooks;
     if (!hooks) return;
+    if (frame.tracked && this.originPending) this.fixOrigin();
     const originFromLocal = this.originFromLocal();
     const runtimeFrame: RuntimeFrame = {
       time: frame.beginNs / NS_PER_MS,
       predictedDisplayTime: frame.displayNs / NS_PER_MS,
-      originFromViewer: pose.compose(originFromLocal, frame.renderPose),
+      // While the tracker has no pose, the page is told so: it gets no viewer pose.
+      originFromViewer: frame.tracked ? pose.compose(originFromLocal, frame.renderPose) : null,
       emulatedPosition: false,
-      inputs: this.inputs(originFromLocal),
+      inputs: this.inputs(originFromLocal, frame.tracked),
     };
     this.framesBegun++;
     this.drawing = frame;
@@ -296,11 +308,12 @@ export class HeadsetRuntime implements XRRuntime, AppClient {
     this.options.capture?.(frame, submission, this.environmentBlendMode(this.mode) === 'opaque');
   }
 
-  private inputs(originFromLocal: Pose): RuntimeInput[] {
+  private inputs(originFromLocal: Pose, tracked: boolean): RuntimeInput[] {
     const tracker = this.headset.controllerTracker;
     return tracker.controllers.map((hand) => {
       const c = tracker.state(hand);
-      const place = (p: Pose | null) => (p ? pose.compose(originFromLocal, p) : null);
+      // Controllers are placed relative to the head: without a head pose they have none.
+      const place = (p: Pose | null) => (p && tracked ? pose.compose(originFromLocal, p) : null);
       return {
         id: `controller-${hand}`,
         handedness: hand,

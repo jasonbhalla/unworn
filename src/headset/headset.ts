@@ -44,6 +44,8 @@ import { Wearer, type WearerConfig } from '../sim/wearer.js';
 import type { World } from '../sim/world.js';
 import { RelativeTruthControllerTracker, type ControllerTracker } from './controllers.js';
 import { GroundTruthTracker, type HeadTracker } from './tracker.js';
+import { TrackingSensors, type TrackingSensorsOptions } from '../sim/tracking-sensors.js';
+import { VioHeadTracker, type VioHeadTrackerOptions } from './vio-tracker.js';
 
 export type EyeName = 'left' | 'right';
 
@@ -80,6 +82,16 @@ export interface HeadsetOptions {
   wearer?: Partial<WearerConfig>;
   /** Settings for the wearer's hands. */
   hands?: Partial<HandsConfig>;
+  /**
+   * How the headset knows where the head is. `'vio'`: its own tracker, working
+   * from the simulated inertial sensor and tracking cameras. `'stand-in'`
+   * (default): the simulator's true head pose, for studying the display path
+   * alone. `headset.tracker` can also be replaced after construction.
+   */
+  tracking?: 'stand-in' | 'vio';
+  /** Settings for the `'vio'` tracker and for the simulated sensors it works from. */
+  tracker?: VioHeadTrackerOptions;
+  sensors?: TrackingSensorsOptions;
   /**
    * The point, in world coordinates, whose registration is measured: where a
    * piece of virtual content is pinned. Defaults to 20 cm above the world's
@@ -146,6 +158,8 @@ export interface AppFrame {
   contentTime: number;
   /** True if an `AppClient` drew this frame, false for the built-in content. */
   external: boolean;
+  /** False if the tracker had no pose to give when the frame began: `renderPose` means nothing. */
+  tracked: boolean;
 }
 
 /**
@@ -170,6 +184,8 @@ export interface VideoFrame {
   readyNs: number;
   /** Where the tracker believed the head was at exposure. */
   trackedPose: Pose;
+  /** False if the tracker had no pose to give at exposure: `trackedPose` means nothing. */
+  tracked: boolean;
   /** Where the head really was at exposure (used to draw the frame and to measure). */
   truePose: Pose;
 }
@@ -217,6 +233,11 @@ export class Headset {
 
   /** What answers "where is the head?" for the app and the compositor. */
   tracker: HeadTracker;
+  /**
+   * The simulated tracking sensors (inertial sensor and cameras) that a real
+   * tracker works from; null with the stand-in tracker, which needs none.
+   */
+  readonly sensors: TrackingSensors | null;
   /** What answers "where are the controllers, and what is pressed?" for the app. */
   controllerTracker: ControllerTracker;
   /**
@@ -266,7 +287,16 @@ export class Headset {
       ...options.wearer,
     });
     this.hands = new Hands(this.wearer, { seed: options.seed ?? 1, ...options.hands });
-    this.tracker = new GroundTruthTracker(this.wearer);
+    if (options.tracking === 'vio') {
+      this.sensors = new TrackingSensors(this.wearer, options.world, profile, {
+        seed: options.seed ?? 1,
+        ...options.sensors,
+      });
+      this.tracker = new VioHeadTracker(this.sensors, options.tracker);
+    } else {
+      this.sensors = null;
+      this.tracker = new GroundTruthTracker(this.wearer);
+    }
     this.controllerTracker = new RelativeTruthControllerTracker(
       this.wearer,
       this.hands,
@@ -294,6 +324,9 @@ export class Headset {
       (t) => {
         this.wearer.advanceTo(t);
         this.hands.advanceTo(t);
+        this.sensors?.step(t);
+        this.tracker.step?.(t);
+        this.placeTracker(t);
       },
       { priority: 0 },
     );
@@ -329,6 +362,18 @@ export class Headset {
   }
 
   /** The tracker's answer for the pose to use for light emitted at `photonNs`. */
+  /**
+   * A stand-in for the wearer placing content: when a tracker with a frame of
+   * its own starts tracking, line that frame up with the room, once, so that
+   * the demo's content has its place. The simulator's truth is used for this
+   * one moment and not again.
+   */
+  private placeTracker(nowNs: number): void {
+    const tracker = this.tracker;
+    if (!(tracker instanceof VioHeadTracker) || tracker.placed || !tracker.tracking) return;
+    if (this.sensors) tracker.placeInWorld(this.sensors.trueImuPose(nowNs));
+  }
+
   private poseForDisplay(nowNs: number, photonNs: number): Pose {
     return this.switches.prediction
       ? this.tracker.poseAt(photonNs, true)
@@ -356,6 +401,7 @@ export class Headset {
       renderPose,
       contentTime: photonNs / NS_PER_S,
       external: this.app !== null,
+      tracked: this.tracker.tracking !== false,
     };
     const tookMs = this.app?.drawFrame(frame);
     if (typeof tookMs === 'number' && Number.isFinite(tookMs)) {
@@ -388,6 +434,7 @@ export class Headset {
       captureNs: nowNs,
       readyNs: nowNs + latency,
       trackedPose: this.tracker.poseAt(nowNs, false),
+      tracked: this.tracker.tracking !== false,
       truePose: pose.clone(this.wearer.kinematics.worldFromHead),
     });
   }
@@ -409,15 +456,20 @@ export class Headset {
     const refreshStart = nowNs + lead;
     const photonNs = this.photonTimeNs(refreshStart);
     const displayPose = this.poseForDisplay(nowNs, photonNs);
-    const app = this.newestApp;
+    // A frame drawn while the tracker had no pose was drawn for nowhere: it is not shown.
+    const app = this.newestApp?.tracked ? this.newestApp : null;
     const video =
       profile.seeThrough === 'passthrough' && this.showPassthrough ? this.newestVideo(nowNs) : null;
     const sw = this.switches;
+    // Video can be turned to the head's new direction only if the tracker knew both directions;
+    // otherwise it is shown as the cameras took it.
+    const videoReprojection =
+      sw.videoReprojection && (!video || (video.tracked && this.tracker.tracking !== false));
 
     const appRotation = m3.identity();
     const videoRotation = m3.identity();
     if (app && sw.reprojection) relativeRotation(app.renderPose.q, displayPose.q, appRotation);
-    if (video && sw.videoReprojection) {
+    if (video && videoReprojection) {
       relativeRotation(video.trackedPose.q, displayPose.q, videoRotation);
     }
 
@@ -432,7 +484,7 @@ export class Headset {
       appRotation,
       videoRotation,
       reprojection: sw.reprojection,
-      videoReprojection: sw.videoReprojection,
+      videoReprojection,
       lensCorrection: sw.lensCorrection,
       chromaCorrection: sw.chromaCorrection,
       measured: false,
@@ -557,6 +609,25 @@ export class Headset {
     let s = 0;
     for (let k = 1; k <= n; k++) s += samples[(this.statCount - k + HISTORY * 2) % HISTORY];
     return s / n;
+  }
+
+  /**
+   * How far the tracker's idea of where the head is lies from the truth, now.
+   * The simulator's measurement: the headset cannot know it.
+   */
+  get trackingError(): { tracking: boolean; positionMm: number; orientationDeg: number } {
+    const tracking = this.tracker.tracking !== false;
+    if (!tracking) return { tracking, positionMm: 0, orientationDeg: 0 };
+    const believed = pose.compose(
+      this.tracker.worldFromLocal,
+      this.tracker.poseAt(this.nowNs, false),
+    );
+    const truth = this.wearer.kinematics.worldFromHead;
+    return {
+      tracking,
+      positionMm: v3.distance(believed.p, truth.p) * 1000,
+      orientationDeg: (quat.angleBetween(believed.q, truth.q) * 180) / Math.PI,
+    };
   }
 
   /** How well virtual content has stayed in place over about the last second. */
