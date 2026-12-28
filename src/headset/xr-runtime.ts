@@ -13,6 +13,12 @@
  * a device that has just been put on. `local` is that origin, and
  * `local-floor` is the floor beneath it.
  *
+ * A device with a depth sensor also gives the page depth (the WebXR Depth
+ * Sensing Module): the image the sensor took with the newest camera frame,
+ * together with where the tracker believed the sensor was at that moment. It
+ * is what the sensor measured, noise and missing readings included, and it is
+ * as old as the camera frame; the WebXR layer brings it into the page's views.
+ *
  * No GPU here: the picture is taken by the `capture` function given to the
  * constructor (in a browser, one that calls `HeadsetView.setAppImage`), so the
  * rest can be run and tested in Node.
@@ -24,6 +30,9 @@ import { NS_PER_MS } from '../sim/clock.js';
 import { CONTROLLER_BUTTONS } from '../sim/hands.js';
 import type { WorldPlane } from '../sim/world.js';
 import type {
+  RuntimeDepthImage,
+  RuntimeDepthSupport,
+  RuntimeDepthTextureEncoding,
   RuntimeFrame,
   RuntimeHit,
   RuntimeInput,
@@ -63,6 +72,14 @@ export interface HeadsetRuntimeOptions {
   now?: () => number;
   /** Told when a session starts (with its mode) and when it ends (with null). */
   onSession?: (mode: XRImmersiveSessionMode | null) => void;
+  /**
+   * What a page that reads depth in a shader finds in the texture.
+   * `'depth-buffer'` (the default): one array texture of depth-buffer values,
+   * the layout three.js reads. `'raw'`: what the WebXR Depth Sensing Module
+   * describes, a texture of distances for each view. Reading depth in script
+   * is the same either way. See docs/webxr.md.
+   */
+  depthTexture?: RuntimeDepthTextureEncoding;
 }
 
 const FEATURES: ReadonlySet<string> = new Set([
@@ -73,6 +90,7 @@ const FEATURES: ReadonlySet<string> = new Set([
   'unbounded',
   'hit-test',
 ]);
+const FEATURES_WITH_DEPTH: ReadonlySet<string> = new Set([...FEATURES, 'depth-sensing']);
 
 export class HeadsetRuntime implements XRRuntime, AppClient {
   private hooks: RuntimeSessionHooks | null = null;
@@ -85,7 +103,9 @@ export class HeadsetRuntime implements XRRuntime, AppClient {
   /** The app frame the page is drawing now, while its callbacks run. */
   private drawing: AppFrame | null = null;
   private passthroughBefore = true;
-  private readonly options: Required<Pick<HeadsetRuntimeOptions, 'appTiming' | 'now'>> &
+  private readonly options: Required<
+    Pick<HeadsetRuntimeOptions, 'appTiming' | 'now' | 'depthTexture'>
+  > &
     Pick<HeadsetRuntimeOptions, 'capture' | 'onSession'>;
 
   /** Frames the page was woken for, and frames it handed a picture back for, in this session. */
@@ -99,6 +119,7 @@ export class HeadsetRuntime implements XRRuntime, AppClient {
     this.options = {
       appTiming: 'fixed',
       now: () => performance.now(),
+      depthTexture: 'depth-buffer',
       ...options,
     };
   }
@@ -125,8 +146,62 @@ export class HeadsetRuntime implements XRRuntime, AppClient {
     return mode === 'immersive-vr' || this.headset.profile.seeThrough !== 'none';
   }
 
-  supportedFeatures(_mode: XRSessionMode): ReadonlySet<string> {
-    return FEATURES;
+  supportedFeatures(mode: XRSessionMode): ReadonlySet<string> {
+    return this.sensesDepth(mode) ? FEATURES_WITH_DEPTH : FEATURES;
+  }
+
+  /**
+   * True for a session that shows the room through cameras that come with a
+   * depth sensor. A session that hides the room is given no depth: it would
+   * hide the app's own things behind furniture the wearer cannot see.
+   */
+  private sensesDepth(mode: XRSessionMode): boolean {
+    const profile = this.headset.profile;
+    return (
+      mode === 'immersive-ar' &&
+      profile.seeThrough === 'passthrough' &&
+      profile.passthrough.depth !== null
+    );
+  }
+
+  depthSupport(mode: XRImmersiveSessionMode): RuntimeDepthSupport | null {
+    if (!this.sensesDepth(mode)) return null;
+    return {
+      // A headset's app draws with the GPU, and hides things behind the room there.
+      usages: ['gpu-optimized', 'cpu-optimized'],
+      // The sensor counts in whole millimetres.
+      dataFormats: ['unsigned-short', 'luminance-alpha', 'float32'],
+      textureEncoding: this.options.depthTexture,
+    };
+  }
+
+  /**
+   * The depth image that came with the newest camera frame the pipeline had
+   * delivered when the page's frame began, as the sensor of that eye's camera
+   * took it. Null while there is none, or while the tracker cannot say where
+   * the sensor was.
+   */
+  depthImage(_frame: RuntimeFrame, viewIndex: number): RuntimeDepthImage | null {
+    const drawing = this.drawing;
+    if (!drawing || this.originPending || !this.mode || !this.sensesDepth(this.mode)) return null;
+    const h = this.headset;
+    const video = h.newestVideo(drawing.beginNs);
+    const eye = h.eyes[viewIndex];
+    const image = video?.depth?.[viewIndex];
+    if (!video || !video.tracked || !eye || !image) return null;
+    return {
+      width: image.width,
+      height: image.height,
+      data: image.image(),
+      rawValueToMeters: 1e-3,
+      sensor: {
+        fov: image.fov,
+        originFromSensor: pose.compose(
+          this.originFromLocal(),
+          pose.compose(video.trackedPose, eye.headFromCamera),
+        ),
+      },
+    };
   }
 
   environmentBlendMode(mode: XRImmersiveSessionMode): XREnvironmentBlendMode {

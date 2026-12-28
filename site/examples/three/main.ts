@@ -28,7 +28,13 @@ renderer.setSize(innerWidth, innerHeight);
 renderer.xr.enabled = true;
 renderer.xr.setReferenceSpaceType('local-floor');
 document.body.append(renderer.domElement);
-document.body.append(XRButton.createButton(renderer, { optionalFeatures: ['local-floor'] }));
+document.body.append(
+  XRButton.createButton(renderer, {
+    // With depth sensing, three.js hides what is behind the real room.
+    optionalFeatures: ['local-floor', 'depth-sensing'],
+    depthSensing: { usagePreference: ['gpu-optimized'], dataFormatPreference: [] },
+  }),
+);
 
 scene.add(new THREE.HemisphereLight(0xffffff, 0x8899aa, 2.4));
 const sun = new THREE.DirectionalLight(0xffffff, 2);
@@ -55,6 +61,25 @@ for (let i = 0; i < 9; i++) {
   blocks.add(block);
 }
 scene.add(blocks);
+
+// Three larger blocks farther out, turning the other way and rising and sinking through table
+// height: far enough out to meet the furniture of a room. With depth sensing, the parts of them
+// that are behind or inside something real are hidden.
+const outer = new THREE.Group();
+const bigBox = new THREE.BoxGeometry(0.24, 0.24, 0.24);
+for (let i = 0; i < 3; i++) {
+  const angle = (i / 3) * Math.PI * 2;
+  const block = new THREE.Mesh(
+    bigBox,
+    new THREE.MeshStandardMaterial({
+      color: new THREE.Color().setHSL(0.08 + i / 3, 0.85, 0.6),
+      roughness: 0.4,
+    }),
+  );
+  block.position.set(Math.sin(angle) * 1.95, 0.7, -Math.cos(angle) * 1.95);
+  outer.add(block);
+}
+scene.add(outer);
 
 // Each controller: a line along its ray, and a cone placed where it points on `select`.
 const cone = new THREE.ConeGeometry(0.05, 0.14, 24).rotateX(Math.PI / 2);
@@ -91,5 +116,13 @@ addEventListener('resize', () => {
 renderer.setAnimationLoop((time) => {
   blocks.rotation.y = time / 4000;
   for (const block of blocks.children) block.rotation.x = block.rotation.z = time / 1500;
+  outer.rotation.y = -time / 9000;
+  outer.children.forEach(
+    (block, i) => (block.position.y = 0.7 + 0.22 * Math.sin(time / 1800 + i * 2.1)),
+  );
+  // three.js draws the room's depth with a mesh that writes no colour. Chrome refuses that draw
+  // unless colour writes are off for it.
+  const occluder = renderer.xr.getDepthSensingMesh();
+  if (occluder) (occluder.material as THREE.Material).colorWrite = false;
   renderer.render(scene, camera);
 });

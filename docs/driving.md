@@ -135,6 +135,9 @@ network). `unworn close` ends it, and it ends by itself after half an hour of no
   `--json '{"yaw": 30}'` gives all the arguments at once.
 - `--headed` on `open` shows the browser window, with the wearer's view over the page, to watch a
   run. `--clock realtime` lets time follow the clock while watching.
+- `--depth-texture raw` on `open` is for a page that reads WebXR depth in a shader as the Depth
+  Sensing Module describes it; the default suits three.js. See
+  [webxr.md](webxr.md#the-simulated-headsets-depth).
 - `--render-scale 0.5` on `open` asks the page for smaller frames, and `--software` draws in
   software even where there is a graphics card: see the next section.
 

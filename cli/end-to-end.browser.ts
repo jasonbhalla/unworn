@@ -17,7 +17,7 @@ import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { HeadsetPage } from './page.js';
-import { decodePng, isBlue, isGreen, isRed, share } from './testing/png.js';
+import { decodePng, isBlue, isGreen, isMagenta, isRed, share } from './testing/png.js';
 
 const here = (path: string) => fileURLToPath(new URL(path, import.meta.url));
 const bundle = readFileSync(here('../dist/unworn.js'), 'utf8');
@@ -29,7 +29,8 @@ let url: string;
 
 beforeAll(async () => {
   server = createServer((request, response) => {
-    if (request.url === '/' || request.url === '/app.html') {
+    const path = request.url?.split('?')[0];
+    if (path === '/' || path === '/app.html') {
       response.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
       response.end(fixture);
     } else {
@@ -246,6 +247,61 @@ describe('opening pages', () => {
         await page.close();
       }
     }
+  });
+
+  it('gives an AR page the depth of the room, to read in script', async () => {
+    const page = await open({ url: `${url}?depth=cpu`, device: 'mixed-reality' });
+    try {
+      await page.enterXR({ mode: 'immersive-ar' });
+      expect(await page.evaluate('app.features')).toContain('depth-sensing');
+      const depth = (await page.evaluate('app.depth')) as Record<string, any>;
+      expect(depth.usage).toBe('cpu-optimized');
+      expect(depth.size).toEqual([128, 128]);
+      // The wearer faces the far wall: the middle of the view is as far off as the wall is.
+      const toWall = (await page.evaluate(
+        'unworn.headset.wearer.stance.z - unworn.headset.world.bounds.minZ',
+      )) as number;
+      expect(toWall).toBeGreaterThan(2);
+      expect(Math.abs(depth.middle - toWall)).toBeLessThan(0.1);
+      // Half a metre nearer after half a metre's walk.
+      await page.command('walk', { forward: 0.5 });
+      const nearer = (await page.evaluate('app.depth.middle')) as number;
+      expect(depth.middle - nearer).toBeGreaterThan(0.4);
+      expect(depth.middle - nearer).toBeLessThan(0.6);
+    } finally {
+      await page.close();
+    }
+  });
+
+  it('hides what an AR page draws behind the room, when the page draws the depth it is given', async () => {
+    // The page's magenta cube is metres beyond the wall the wearer faces.
+    const magenta = async (query: string, mode: 'immersive-ar' | 'immersive-vr') => {
+      const page = await open({ url: `${url}?depth=${query}`, device: 'mixed-reality' });
+      try {
+        await page.enterXR({ mode });
+        const picture = decodePng((await page.screenshot({ view: 'app', width: 320 })).data);
+        // The cube ahead of the wearer, in the room, is seen either way.
+        expect(share(picture, isRed)).toBeGreaterThan(0.01);
+        return {
+          share: share(picture, isMagenta),
+          depth: (await page.evaluate('app.depth ?? null')) as Record<string, any> | null,
+          features: (await page.evaluate('app.features')) as string[],
+        };
+      } finally {
+        await page.close();
+      }
+    };
+    const without = await magenta('none', 'immersive-ar');
+    expect(without.share).toBeGreaterThan(0.005);
+
+    const hidden = await magenta('gpu', 'immersive-ar');
+    expect(hidden.depth).toMatchObject({ usage: 'gpu-optimized', textureType: 'texture-array' });
+    expect(hidden.share).toBe(0);
+
+    // A session that hides the room is given no depth, and hides nothing.
+    const virtual = await magenta('gpu', 'immersive-vr');
+    expect(virtual.features).not.toContain('depth-sensing');
+    expect(virtual.share).toBeGreaterThan(0.005);
   });
 
   it('finds the button by its words or a selector, and lists the buttons when it cannot', async () => {

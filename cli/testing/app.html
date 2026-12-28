@@ -10,6 +10,11 @@
       three coloured cubes at eye height around the place the session starts,
       red ahead, green to the left, blue to the right. What it is told by the
       device is kept in window.app for a test to read.
+
+      With ?depth=cpu or ?depth=gpu in the address it asks for depth sensing, reading depth in
+      script or in a shader, and with any ?depth= it draws a fourth, large cube in magenta far
+      beyond the room's wall. Reading in a shader, it first draws the real room's depth into the
+      depth buffer, so that what is behind something real is hidden.
     -->
     <button id="vr">Enter VR</button>
     <button id="ar">Start AR</button>
@@ -27,10 +32,12 @@
         clock: [],
       });
       const cubes = [
-        { at: [0, 1.6, -1.5], color: [1, 0, 0, 1] },
-        { at: [-1.5, 1.6, 0], color: [0, 1, 0, 1] },
-        { at: [1.5, 1.6, 0], color: [0, 0, 1, 1] },
+        { at: [0, 1.6, -1.5], size: 0.25, color: [1, 0, 0, 1] },
+        { at: [-1.5, 1.6, 0], size: 0.25, color: [0, 1, 0, 1] },
+        { at: [1.5, 1.6, 0], size: 0.25, color: [0, 0, 1, 1] },
       ];
+      const depthUse = new URLSearchParams(location.search).get('depth');
+      if (depthUse) cubes.push({ at: [3, 3.2, -8], size: 1, color: [1, 0, 1, 1] });
 
       const gl = document.getElementById('canvas').getContext('webgl2', { xrCompatible: true });
       const shader = (type, source) => {
@@ -45,8 +52,8 @@
         shader(
           gl.VERTEX_SHADER,
           `#version 300 es
-           in vec3 position; uniform mat4 projection, view; uniform vec3 at;
-           void main() { gl_Position = projection * view * vec4(position * 0.25 + at, 1.0); }`,
+           in vec3 position; uniform mat4 projection, view; uniform vec3 at; uniform float size;
+           void main() { gl_Position = projection * view * vec4(position * size + at, 1.0); }`,
         ),
       );
       gl.attachShader(
@@ -59,6 +66,34 @@
         ),
       );
       gl.linkProgram(program);
+      // The real room's depth, written into the depth buffer over a whole viewport. The texture
+      // is the one a device with depth-buffer textures hands over: a layer for each view.
+      const occlusion = gl.createProgram();
+      gl.attachShader(
+        occlusion,
+        shader(
+          gl.VERTEX_SHADER,
+          `#version 300 es
+           void main() {
+             gl_Position = vec4(float(gl_VertexID % 2) * 4.0 - 1.0, float(gl_VertexID / 2) * 4.0 - 1.0, 0.0, 1.0);
+           }`,
+        ),
+      );
+      gl.attachShader(
+        occlusion,
+        shader(
+          gl.FRAGMENT_SHADER,
+          `#version 300 es
+           precision highp float; precision highp sampler2DArray;
+           uniform sampler2DArray depth; uniform float layer; uniform vec4 port; out vec4 result;
+           void main() {
+             vec2 at = (gl_FragCoord.xy - port.xy) / port.zw;
+             gl_FragDepth = texture(depth, vec3(at, layer)).r;
+             result = vec4(0.0);
+           }`,
+        ),
+      );
+      gl.linkProgram(occlusion);
       // A cube of side 2 about the origin: two triangles a face.
       const corners = [];
       for (const [a, b, c] of [
@@ -90,10 +125,20 @@
       gl.vertexAttribPointer(position, 3, gl.FLOAT, false, 0, 0);
 
       async function start(mode) {
+        const wantsDepth = depthUse === 'cpu' || depthUse === 'gpu';
         const session = await navigator.xr.requestSession(mode, {
-          optionalFeatures: ['local-floor'],
+          optionalFeatures: wantsDepth ? ['local-floor', 'depth-sensing'] : ['local-floor'],
+          ...(wantsDepth && {
+            depthSensing: { usagePreference: [depthUse + '-optimized'], dataFormatPreference: [] },
+          }),
         });
         app.mode = mode;
+        app.features = [...(session.enabledFeatures ?? [])];
+        const sensing = app.features.includes('depth-sensing');
+        const binding =
+          sensing && session.depthUsage === 'gpu-optimized'
+            ? new XRWebGLBinding(session, gl)
+            : null;
         await gl.makeXRCompatible();
         session.updateRenderState({ baseLayer: new XRWebGLLayer(session, gl) });
         const space = await session.requestReferenceSpace('local-floor');
@@ -127,10 +172,59 @@
           gl.clearColor(0, 0, 0, opaque ? 1 : 0);
           gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
           gl.enable(gl.DEPTH_TEST);
-          gl.useProgram(program);
-          for (const view of pose.views) {
+          pose.views.forEach((view, index) => {
             const port = layer.getViewport(view);
             gl.viewport(port.x, port.y, port.width, port.height);
+            if (sensing && !binding) {
+              // Depth read in script: the mean of the readings about the middle of the view.
+              const depth = frame.getDepthInformation(view);
+              if (depth && index === 0) {
+                let sum = 0,
+                  count = 0;
+                for (let x = 0.44; x < 0.57; x += 0.02) {
+                  for (let y = 0.44; y < 0.57; y += 0.02) {
+                    const metres = depth.getDepthInMeters(x, y);
+                    if (metres > 0) {
+                      sum += metres;
+                      count++;
+                    }
+                  }
+                }
+                app.depth = {
+                  usage: session.depthUsage,
+                  format: session.depthDataFormat,
+                  size: [depth.width, depth.height],
+                  middle: count ? sum / count : null,
+                };
+              }
+            }
+            if (binding) {
+              const depth = binding.getDepthInformation(view);
+              if (depth) {
+                app.depth = {
+                  usage: session.depthUsage,
+                  format: session.depthDataFormat,
+                  size: [depth.width, depth.height],
+                  textureType: depth.textureType,
+                };
+                gl.useProgram(occlusion);
+                gl.activeTexture(gl.TEXTURE0);
+                gl.bindTexture(gl.TEXTURE_2D_ARRAY, depth.texture);
+                gl.uniform1i(gl.getUniformLocation(occlusion, 'depth'), 0);
+                gl.uniform1f(gl.getUniformLocation(occlusion, 'layer'), depth.imageIndex);
+                gl.uniform4f(
+                  gl.getUniformLocation(occlusion, 'port'),
+                  port.x,
+                  port.y,
+                  port.width,
+                  port.height,
+                );
+                gl.colorMask(false, false, false, false);
+                gl.drawArrays(gl.TRIANGLES, 0, 3);
+                gl.colorMask(true, true, true, true);
+              }
+            }
+            gl.useProgram(program);
             gl.uniformMatrix4fv(
               gl.getUniformLocation(program, 'projection'),
               false,
@@ -143,10 +237,11 @@
             );
             for (const cube of cubes) {
               gl.uniform3fv(gl.getUniformLocation(program, 'at'), cube.at);
+              gl.uniform1f(gl.getUniformLocation(program, 'size'), cube.size);
               gl.uniform4fv(gl.getUniformLocation(program, 'color'), cube.color);
               gl.drawArrays(gl.TRIANGLES, 0, 36);
             }
-          }
+          });
         });
       }
       document.getElementById('vr').addEventListener('click', () => start('immersive-vr'));

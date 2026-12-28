@@ -104,7 +104,7 @@ import { install } from '../../../src/browser/unworn.js';
 install({ device: 'mixed-reality' }); // or 'virtual-reality', or 'glasses'
 ```
 
-![A three.js WebXR app running on the simulated headset: its blocks and cones appear in the room, seen through both lenses](docs/images/three-example.jpg)
+![A three.js WebXR app running on the simulated headset: its blocks and cones appear in the room, seen through both lenses. One block is sunk into the table and another is behind a desk's leg](docs/images/three-example.jpg)
 
 Press the page's own "START XR" button. The headset wakes the app for every frame with a predicted
 head pose, takes the picture it draws, and puts it through the same compositor, reprojection and
@@ -112,7 +112,9 @@ lens as everything else; what you see is what the wearer would see through the l
 mouse to point the right controller and click for its trigger; right-drag or the arrow keys look
 around, W A S D walk, Esc ends the session. A mixed-reality headset offers `immersive-ar` and
 `immersive-vr`, with the app's picture laid over the camera video or over black; the glasses add
-its light to the room, inside their small field of view.
+its light to the room, inside their small field of view. In AR on the mixed-reality headset the
+example asks for depth sensing, and three.js hides the parts of its blocks that are behind or
+inside the room's furniture, going by what the simulated depth sensor measured.
 
 `install()` returns the object that is also `window.unworn`: commands for a script
 (`await unworn.command('look', { yaw: 30 })`, `unworn.screenshot()`), the whole headset underneath
@@ -123,10 +125,12 @@ same frames every time. A page with no build step loads the same thing with one 
 
 What the app gets: both eyes' views and projection, `viewer`, `local`, `local-floor`,
 `bounded-floor` and `unbounded` reference spaces, two controllers with trigger, squeeze, thumbstick
-and buttons as `xr-standard` gamepads with `select` and `squeeze` events, and hit tests against the
-room's floor, walls and table. Hit tests and controller poses come from the simulator's knowledge of
-the room and the hands (labelled stand-ins, until the headset maps the room and tracks its
-controllers itself). Not offered yet: hand tracking, anchors, planes, depth, layers.
+and buttons as `xr-standard` gamepads with `select` and `squeeze` events, hit tests against the
+room's floor, walls and table, and in AR on the mixed-reality headset the depth of the room (WebXR
+depth sensing, to read in script or in a shader), as its depth sensor measured it. Hit tests and
+controller poses come from the simulator's knowledge of the room and the hands (labelled stand-ins,
+until the headset maps the room and tracks its controllers itself). Not offered yet: hand tracking,
+anchors, planes, layers.
 
 Checked so far with three.js r188 and a page written straight against WebXR and WebGL, in Chrome.
 A-Frame, Babylon.js and `<model-viewer>` have not been tried yet: reports and fixes are welcome.
@@ -240,10 +244,10 @@ once, when tracking starts, so that the demo's content has a place to be.
       correction, low persistence, device profiles (mixed-reality headset, virtual-reality headset, see-through
       glasses), registration and latency measurement.
 - [ ] **Depth.** Done: see-through cameras mounted away from the eyes, a simulated depth sensor,
-      and a compositor that moves each part of the camera video by its distance to where the eye
-      would see it. To come: the depth image offered to apps through WebXR, so that real things
-      can hide virtual ones; correcting the app's own frames for position; the wearer's hands in
-      the camera video.
+      a compositor that moves each part of the camera video by its distance to where the eye
+      would see it, and the depth image offered to apps through WebXR depth sensing, so that real
+      things can hide virtual ones. To come: correcting the app's own frames for position; the
+      wearer's hands in the camera video and in the depth image.
 - [ ] **Explorer.** Done: switches for every stage, live measurements, scripted head motion, slow
       motion, three devices, the room seen from outside with the wearer and their hands in it, a
       choice between perfect tracking and the headset's own tracker with what it follows. To come:

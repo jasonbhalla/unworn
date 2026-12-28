@@ -89,3 +89,4 @@ export function share(
 export const isRed = (r: number, g: number, b: number) => r > 180 && g < 70 && b < 70;
 export const isGreen = (r: number, g: number, b: number) => g > 180 && r < 70 && b < 70;
 export const isBlue = (r: number, g: number, b: number) => b > 180 && r < 70 && g < 70;
+export const isMagenta = (r: number, g: number, b: number) => r > 180 && b > 180 && g < 70;

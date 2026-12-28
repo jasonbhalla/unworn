@@ -105,6 +105,11 @@ const browserTools: ToolSpec[] = [
           "The size of the frames the page draws, as a fraction of the device's own (1280 x 1280 pixels an eye on the headsets). Where the browser draws in software, as on most CI machines, 0.5 makes the page's drawing about four times cheaper, for a coarser picture.",
           { minimum: 0.05, maximum: 1, default: 1 },
         ),
+        depthTexture: s.choice(
+          'For pages that read WebXR depth in a shader ("gpu-optimized"): what the depth texture holds. "depth-buffer": one array texture of depth-buffer values, which is what three.js reads. "raw": a texture of distances for each view, as the WebXR Depth Sensing Module describes it.',
+          ['depth-buffer', 'raw'],
+          'depth-buffer',
+        ),
         width: s.integer('Width of the browser window in pixels.', {
           minimum: 320,
           maximum: 3840,
@@ -314,6 +319,7 @@ export class Toolbox {
       clock: a.clock,
       seed: a.seed,
       renderScale: a.renderScale,
+      depthTexture: a.depthTexture,
       width: a.width,
       height: a.height,
       headless: a.headed !== true,

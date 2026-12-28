@@ -8,7 +8,13 @@ import { pose, quat, v3 } from '../math/index.js';
 import type { PoseLike } from '../math/index.js';
 import { NS_PER_MS, NS_PER_S } from '../sim/clock.js';
 import { createLivingRoom } from '../sim/room.js';
-import type { RuntimeFrame, RuntimeSessionHooks, RuntimeSubmission } from '../webxr/runtime.js';
+import { WorldRaycaster } from '../sim/raycast.js';
+import type {
+  RuntimeDepthImage,
+  RuntimeFrame,
+  RuntimeSessionHooks,
+  RuntimeSubmission,
+} from '../webxr/runtime.js';
 import { Headset, type AppFrame } from './headset.js';
 import { HeadsetRuntime } from './xr-runtime.js';
 
@@ -260,6 +266,95 @@ describe('the headset as a WebXR device', () => {
     const wall = runtime.hitTest([0, 0, 0], [0, 0, -1]);
     expect(wall.length).toBe(1);
     expect(quat.rotate(wall[0].originFromHit.q, [0, 1, 0])[2]).toBeCloseTo(1, 6);
+  });
+
+  it('offers depth sensing where the cameras come with a depth sensor', () => {
+    const of = (profile: typeof mixedRealityHeadset, depthTexture?: 'raw') =>
+      new HeadsetRuntime(new Headset({ profile, world }), depthTexture ? { depthTexture } : {});
+    const mixed = of(mixedRealityHeadset);
+    expect(mixed.supportedFeatures('immersive-ar').has('depth-sensing')).toBe(true);
+    const support = mixed.depthSupport('immersive-ar')!;
+    expect(support.usages).toEqual(['gpu-optimized', 'cpu-optimized']);
+    expect(support.dataFormats).toContain('luminance-alpha');
+    expect(support.textureEncoding).toBe('depth-buffer');
+    expect(of(mixedRealityHeadset, 'raw').depthSupport('immersive-ar')!.textureEncoding).toBe(
+      'raw',
+    );
+    // Not for a session that hides the room, and not on a device without the sensor.
+    expect(mixed.supportedFeatures('immersive-vr').has('depth-sensing')).toBe(false);
+    expect(mixed.depthSupport('immersive-vr')).toBeNull();
+    for (const profile of [virtualRealityHeadset, seeThroughGlasses]) {
+      const runtime = of(profile);
+      for (const mode of ['immersive-vr', 'immersive-ar'] as const) {
+        expect(runtime.supportedFeatures(mode).has('depth-sensing')).toBe(false);
+        expect(runtime.depthSupport(mode)).toBeNull();
+      }
+    }
+  });
+
+  it('hands the page what the depth sensor measured, and where the sensor was', () => {
+    const headset = new Headset({ profile: mixedRealityHeadset, world, wearer: { yaw: 0.8 } });
+    headset.advance(200 * NS_PER_MS);
+    const runtime = new HeadsetRuntime(headset);
+    // Outside a frame there is nothing to ask about.
+    expect(runtime.depthImage({} as RuntimeFrame, 0)).toBeNull();
+    const images: (RuntimeDepthImage | null)[][] = [];
+    const { hooks } = page(runtime);
+    const onFrame = hooks.onFrame;
+    hooks.onFrame = (frame) => {
+      images.push([runtime.depthImage(frame, 0), runtime.depthImage(frame, 1)]);
+      onFrame(frame);
+    };
+    runtime.startSession('immersive-ar', hooks, info);
+    headset.advance(100 * NS_PER_MS);
+
+    const [left, right] = images.at(-1)!;
+    const model = mixedRealityHeadset.passthrough.depth!;
+    expect(left!.data).toBeInstanceOf(Uint16Array);
+    expect([left!.width, left!.height, left!.data.length]).toEqual([
+      model.width,
+      model.height,
+      model.width * model.height,
+    ]);
+    expect(left!.rawValueToMeters).toBe(1e-3);
+    expect(right!.data).not.toBe(left!.data);
+    expect(left!.sensor!.fov).toEqual(headset.eyes[0].renderFov);
+    // The two sensors sit where the cameras do: an eye distance apart, level with each other.
+    const apart = v3.sub(right!.sensor!.originFromSensor.p, left!.sensor!.originFromSensor.p);
+    expect(v3.length(apart)).toBeCloseTo(headset.profile.ipd, 3);
+
+    // Each reading is the room's distance along the sensor's axis, give or take the sensor's
+    // noise. The stand-in tracker knows the head's pose exactly, so the rays can be cast again
+    // from where the page is told the sensor was.
+    const raycaster = new WorldRaycaster(world.mesh);
+    const worldFromSensor = pose.compose(runtime.worldFromOrigin!, left!.sensor!.originFromSensor);
+    const fov = left!.sensor!.fov;
+    let readings = 0,
+      agree = 0;
+    const hit = { distance: 0, triangle: 0 };
+    for (let j = 0; j < model.height; j += 3) {
+      for (let i = 0; i < model.width; i += 3) {
+        const metres = left!.data[i + j * model.width] * 1e-3;
+        if (metres === 0) continue;
+        readings++;
+        const tx = -fov.left + ((i + 0.5) / model.width) * (fov.left + fov.right);
+        const ty = -fov.down + ((j + 0.5) / model.height) * (fov.up + fov.down);
+        const direction = quat.rotate(worldFromSensor.q, [tx, ty, -1]);
+        if (!raycaster.cast(worldFromSensor.p, direction, 100, hit)) continue;
+        const sigma = model.noiseBase + model.noiseQuadratic * hit.distance ** 2;
+        if (Math.abs(metres - hit.distance) < 3.5 * sigma + 1e-3) agree++;
+      }
+    }
+    expect(readings).toBeGreaterThan(1000);
+    expect(agree / readings).toBeGreaterThan(0.99);
+
+    // A session that hides the room gets none.
+    runtime.endSession();
+    images.length = 0;
+    runtime.startSession('immersive-vr', hooks, info);
+    headset.advance(50 * NS_PER_MS);
+    expect(images.length).toBeGreaterThan(2);
+    expect(images.at(-1)).toEqual([null, null]);
   });
 
   it('gives the room’s free floor as the play area', () => {

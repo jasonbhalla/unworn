@@ -405,6 +405,29 @@ sensor's field of view and pose instead of an image lined up with the view.
 
 When the image is lined up with the view, `projectionMatrix` and `transform` are the view's own.
 
+### The simulated headset's depth
+
+The mixed-reality headset has a depth sensor with each of its see-through cameras, and
+`HeadsetRuntime` (`src/headset/xr-runtime.ts`) hands the sensor's images to pages:
+
+- `depth-sensing` is offered to `immersive-ar` sessions on that device. A session that hides the
+  room (`immersive-vr`) is given no depth, and the virtual-reality headset and the glasses have no
+  depth sensor.
+- An image is 128 × 128 readings in whole millimetres, as the sensor measured them: with noise
+  that grows with the square of the distance (2 mm up close, 12 mm at 2 m, 42 mm at 4 m), and no
+  reading nearer than 0.2 m or farther than 8 m. Only the room is measured: the wearer's hands
+  and controllers are not in it yet.
+- It is the image that came with the newest camera frame the camera pipeline had delivered when
+  the page's frame began, so it is 12 to 23 ms old and was taken from where the camera was then.
+  It is handed over with the pose the head tracker gave the sensor for that moment, and the layer
+  reprojects it into the page's views as described above. With the headset's own tracker
+  (`tracking: 'vio'`) that pose carries the tracker's error.
+- The device prefers `'gpu-optimized'` and `'unsigned-short'`. Every usage and data format can be
+  asked for.
+- A depth texture is a [depth-buffer texture](#depth-buffer-textures), which is what three.js
+  reads, unless Unworn is told to hand out the module's kind: `install({ depthTexture: 'raw' })`,
+  `data-depth-texture="raw"` on the script tag, or `unworn open --depth-texture raw`.
+
 ## The runtime interface
 
 `XRRuntime` is the only thing the layer knows about the device. It uses no DOM types, so a runtime
@@ -572,8 +595,14 @@ a minimal runtime that hands over fixed depth images:
 - The clear before each frame was seen to reset colour, depth and stencil of the canvas and to
   leave the page's state as it was, in WebGL 1 and 2.
 
-Not run: other browsers, a hardware GPU, a comparison with the depth of a physical headset, and
-any library other than three.js.
+With the simulated headset as the device, in Chrome with a graphics card and without one: the
+three.js example in `site/examples/three/` hides its blocks where the room's table, sofa and desk
+are in front of them, and the end-to-end tests (`cli/end-to-end.browser.ts`) read the distance of
+the wall the wearer faces in script, within 10 cm at 3.9 m, and hide a cube that a page draws
+beyond that wall by drawing the depth texture into the depth buffer.
+
+Not run: other browsers, a comparison with the depth of a physical headset, and any library other
+than three.js.
 
 ## Tests
 

@@ -30,6 +30,8 @@ function fromAttributes(data: DOMStringMap): UnwornOptions {
     options.seed = Number(data.seed);
   if (data.renderScale !== undefined && Number.isFinite(Number(data.renderScale)))
     options.renderScale = Number(data.renderScale);
+  if (data.depthTexture === 'raw' || data.depthTexture === 'depth-buffer')
+    options.depthTexture = data.depthTexture;
   if (data.overlay !== undefined) options.overlay = data.overlay !== 'false';
   if (data.controls !== undefined) options.controls = data.controls !== 'false';
   return options;

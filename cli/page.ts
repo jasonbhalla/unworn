@@ -34,6 +34,12 @@ export interface OpenOptions extends LaunchOptions {
    * Default 1. Lower it where the browser draws in software.
    */
   renderScale?: number;
+  /**
+   * What a page that reads depth in a shader finds in the depth texture:
+   * `'depth-buffer'` (default, what three.js reads) or `'raw'` (as the WebXR
+   * Depth Sensing Module describes it).
+   */
+  depthTexture?: 'depth-buffer' | 'raw';
   /** How long to wait for the page to load, ms. Default 30 000. */
   timeoutMs?: number;
   /** The text of `dist/unworn.js`: the script put into the page. */
@@ -212,6 +218,7 @@ export class HeadsetPage {
         clock: options.clock ?? 'manual',
         seed: options.seed ?? 1,
         renderScale: options.renderScale ?? 1,
+        depthTexture: options.depthTexture ?? 'depth-buffer',
         // With a window, a person watches the wearer's view over the page and can take the
         // controls; without one there is nobody to, and drawing it would only cost time.
         overlay: !headless,

@@ -7,6 +7,8 @@ versions will follow [Semantic Versioning](https://semver.org/) once there is a 
 
 ### Changed
 
+- The canvas of an immersive session is cleared before each animation frame (colour, depth and
+  stencil), as a device's own framebuffer is. The page's WebGL state is left as it was.
 - Node 22.12 or newer is required (was 20.19).
 - `unworn.snapshot()` in the page is now `unworn.screenshot(options)`, with a choice of view, eye,
   width and format.
@@ -40,6 +42,13 @@ versions will follow [Semantic Versioning](https://semver.org/) once there is a 
   so a run repeats exactly. The browser is driven over the DevTools debugging pipe and the MCP
   server is written against the specification (revision 2026-07-28 and the earlier revisions),
   both with no dependencies. See `docs/driving.md`.
+- WebXR depth sensing. `src/webxr/` implements the WebXR Depth Sensing Module (depth read in
+  script through `XRFrame.getDepthInformation()` and in a shader through `XRWebGLBinding`, all
+  three data formats, depth lined up with each view), and the mixed-reality headset hands AR pages
+  the images of its simulated depth sensor, noise and missing readings included. The three.js
+  example uses it to hide its blocks behind the room's furniture. A depth texture holds
+  depth-buffer values, which is what three.js reads; `depthTexture: 'raw'`
+  (`unworn open --depth-texture raw`) gives the texture the module describes. See `docs/webxr.md`.
 - `renderScale` (`unworn open --render-scale 0.5`): the size of the frames the page is asked to
   draw, as a fraction of the device's own, for browsers that draw in software.
 - `dist/unworn.js`, a single file that puts Unworn on a page with one script tag, and

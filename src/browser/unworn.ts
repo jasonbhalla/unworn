@@ -30,7 +30,11 @@ import { NS_PER_MS } from '../sim/clock.js';
 import { createLivingRoom } from '../sim/room.js';
 import type { World } from '../sim/world.js';
 import { installWebXR } from '../webxr/install.js';
-import type { RuntimeSubmission, XRImmersiveSessionMode } from '../webxr/runtime.js';
+import type {
+  RuntimeDepthTextureEncoding,
+  RuntimeSubmission,
+  XRImmersiveSessionMode,
+} from '../webxr/runtime.js';
 
 export interface UnwornOptions {
   /** The device to simulate: a profile, or the name of a built-in one. Default `'mixed-reality'`. */
@@ -58,6 +62,14 @@ export interface UnwornOptions {
    * drawing about four times cheaper, for a coarser picture.
    */
   renderScale?: number;
+  /**
+   * What a page that reads depth in a shader (WebXR depth sensing,
+   * `'gpu-optimized'`) finds in the depth texture. `'depth-buffer'` (default):
+   * one array texture of depth-buffer values, which is what three.js reads.
+   * `'raw'`: a texture of distances for each view, as the WebXR Depth Sensing
+   * Module describes it. See docs/webxr.md.
+   */
+  depthTexture?: RuntimeDepthTextureEncoding;
   /**
    * How the headset knows where the head is. `'stand-in'` (default): it is told
    * the true pose, so the page gets exact poses. `'vio'`: the headset's own
@@ -133,7 +145,10 @@ export class Unworn {
   view: HeadsetView | null = null;
 
   private readonly options: Required<
-    Omit<UnwornOptions, 'device' | 'world' | 'seed' | 'tracking' | 'pinned' | 'renderScale'>
+    Omit<
+      UnwornOptions,
+      'device' | 'world' | 'seed' | 'tracking' | 'pinned' | 'renderScale' | 'depthTexture'
+    >
   >;
   private readonly uninstallWebXR: () => void;
   private restorePageTime: (() => void) | null = null;
@@ -203,6 +218,7 @@ export class Unworn {
     this.runtime = new HeadsetRuntime(this.headset, {
       capture: (frame, submission, opaque) => this.capture(frame, submission, opaque),
       onSession: (mode) => (mode ? this.sessionStarted(mode) : this.sessionEnded()),
+      depthTexture: options.depthTexture ?? 'depth-buffer',
     });
     this.uninstallWebXR = installWebXR(globalThis, this.runtime, {
       requireUserActivation: this.options.requireUserActivation,
