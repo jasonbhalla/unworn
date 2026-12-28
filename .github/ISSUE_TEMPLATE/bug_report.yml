@@ -1,0 +1,24 @@
+name: Bug report
+description: Something broke, looked wrong or confused you
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: Thank you for taking the time. A short report is fine; a screenshot helps a great deal.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you did, what you expected and what you saw instead.
+    validations:
+      required: true
+  - type: input
+    id: where
+    attributes:
+      label: Browser and device
+      placeholder: Chrome 140 on a MacBook Air M2
+  - type: textarea
+    id: console
+    attributes:
+      label: Messages in the browser console, if any
+      render: text

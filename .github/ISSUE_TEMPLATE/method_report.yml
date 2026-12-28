@@ -1,0 +1,35 @@
+name: A method is wrong or simplified
+description: An algorithm, a model or a number that does not match how real headsets work
+labels: [accuracy]
+body:
+  - type: markdown
+    attributes:
+      value: >
+        Every stage of Unworn is meant to be the real method, with its simplifications stated. If
+        you know one of these areas and something is wrong, missing, or simplified without saying
+        so, this is the place. You do not need to propose a fix.
+  - type: dropdown
+    id: stage
+    attributes:
+      label: Which part
+      options:
+        - Display timing, prediction or reprojection
+        - Lenses and optics
+        - Sensors (inertial unit, cameras)
+        - Head tracking
+        - WebXR behaviour
+        - The simulated wearer or room
+        - Something else
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: What is wrong, and what real devices do instead
+    validations:
+      required: true
+  - type: textarea
+    id: source
+    attributes:
+      label: A source, if you have one
+      description: A paper, a specification, a measurement, or your own experience building these systems.

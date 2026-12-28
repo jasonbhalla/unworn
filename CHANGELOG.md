@@ -1,0 +1,17 @@
+# Changelog
+
+Notable changes to Unworn. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/);
+versions will follow [Semantic Versioning](https://semver.org/) once there is a first release.
+
+## Unreleased
+
+### Added
+
+- The display pipeline: a simulated wearer and room, passthrough video, app frames, pose prediction,
+  rotational reprojection, lens distortion and chromatic aberration correction, low persistence,
+  with exact measurement of registration error and frame ages. Runs and is tested without a browser
+  or a GPU.
+- Device profiles: a mixed-reality headset, a virtual-reality headset and see-through glasses.
+- The explorer: a page with a switch for every stage, live measurements, scripted head motion and
+  slow motion.
+- The math core: vectors, quaternions, poses, dense linear algebra and seeded random numbers.
