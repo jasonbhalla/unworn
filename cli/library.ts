@@ -20,7 +20,14 @@
 import { commands as definitions, status } from '../src/control/commands.js';
 
 export { DEVICES, HeadsetPage, PageError } from './page.js';
-export type { LogEntry, OpenOptions, Picture, ScreenshotRequest } from './page.js';
+export type {
+  LogEntry,
+  OpenOptions,
+  Picture,
+  RecordedRun,
+  RecordingRequest,
+  ScreenshotRequest,
+} from './page.js';
 export type { LaunchOptions } from './chrome.js';
 export { toolSpecs as tools } from './tools.js';
 export type { ToolSpec } from './tools.js';

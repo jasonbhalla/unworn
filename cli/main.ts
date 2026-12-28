@@ -77,6 +77,11 @@ function toolHelp(name: string): string {
           '  --out <file>\n      Where to write the picture. Default: unworn-screenshot.png (or .jpg).',
         ]
       : []),
+    ...(name === 'record_stop'
+      ? [
+          '      On the command line the default is unworn-recording.webm, in the working directory.',
+        ]
+      : []),
   ].join('\n');
 }
 
@@ -142,6 +147,10 @@ async function main(words: string[]): Promise<number> {
     return 0;
   }
   const { args, extra } = parseArguments(spec.inputSchema, rest, OWN_OPTIONS);
+  // A tool that saves a file itself is told where, as a full path: the background process
+  // that runs it may have been started in another folder.
+  if (spec.name === 'record_stop')
+    args.out = resolve(extra.out ?? (args.out as string | undefined) ?? 'unworn-recording.webm');
   // A command that names no session belongs to the project folder it is run in.
   const named = extra.session ?? (process.env.UNWORN_SESSION || undefined);
   const own = named === undefined ? defaultSession(process.cwd()) : null;
@@ -157,7 +166,7 @@ async function main(words: string[]): Promise<number> {
     return answer.usage ? 2 : 1;
   }
   let value = answer.value;
-  const picture = answer.pictures[0];
+  const picture = spec.name === 'record_stop' ? undefined : answer.pictures[0];
   if (picture) {
     const file = resolve(
       extra.out ?? `unworn-screenshot.${picture.mimeType === 'image/jpeg' ? 'jpg' : 'png'}`,

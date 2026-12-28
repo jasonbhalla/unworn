@@ -34,6 +34,9 @@ node dist/cli.mjs close
   reference space, which is not the app's scene when the app moves its camera rig.
 - `click` lists the WebXR events the page was given (`events`). `point`, then `screenshot`, then
   `click` shows the aim before the press.
+- To see a motion and not only its end: `record_start`, the commands, `record_stop --out run.webm`.
+  Beside the video it writes `run.png`, a film strip: frames of the run side by side, each marked
+  with its time.
 - On a device that sees the room, `status` and the commands that move the head report `gaze` (the
   point of the room in the middle of the wearer's view, and the surface's name), and `room` lists
   the room's surfaces: the truth to hold an AR app's placement against.

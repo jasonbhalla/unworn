@@ -218,6 +218,9 @@ What makes it fit for tests and agents:
 - **The wearer is a body**: the head turns as fast as a neck does, the hands reach as far as an arm,
   and walking stops at the furniture. The app is woken for every frame of the display with a
   predicted pose, as on a device.
+- **A run can be recorded**: a video in simulated time, which plays at the headset's speed however
+  slowly the machine drew it, and a film strip of the run in one picture, for a reader that takes
+  pictures and not videos.
 - **It answers in sentences.** A wrong argument, a missing button or an error thrown by the page
   comes back saying what happened and what to change, and a click lists the WebXR events the page
   was given for it.
@@ -313,8 +316,8 @@ once, when tracking starts, so that the demo's content has a place to be.
 - [ ] **Automation.** Done: commands that move the head and hands, walk through the room and read
       back what was shown, as a command-line tool, an MCP server, a library for Node test suites
       and a page interface, driving headless Chrome with reproducible time; aiming a controller at
-      what is seen; what of the room the wearer is looking at. To come: a package on npm,
-      recording a run as a video, rooms of your own.
+      what is seen; what of the room the wearer is looking at; recording a run as a video and
+      a film strip. To come: a package on npm, rooms of your own.
 - [ ] **Room mapping** and **hand tracking.**
 
 Help is welcome on every line of this list, including the ones in progress.

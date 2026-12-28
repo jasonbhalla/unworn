@@ -11,6 +11,8 @@ versions will follow [Semantic Versioning](https://semver.org/) once there is a 
   (a new option of the WebXR layer, `onViewerPose`), where they used the space the page had asked
   for last. A page that asks for several spaces is read rightly, and a space the page moves, as a
   teleport does, is followed.
+- A page opened by the tool over plain http from a name other than this machine's own is treated
+  as a secure context, as pages that use WebXR are where they are deployed.
 - A command of the command-line tool that names no session belongs to the project folder it is
   run in (the nearest with a `.git`, else with a `package.json`), each with a browser of its own;
   it used to go to one session, `default`, shared by every command of the user. `--session` and
@@ -71,6 +73,12 @@ versions will follow [Semantic Versioning](https://semver.org/) once there is a 
   example uses it to hide its blocks behind the room's furniture. A depth texture holds
   depth-buffer values, which is what three.js reads; `depthTexture: 'raw'`
   (`unworn open --depth-texture raw`) gives the texture the module describes. See `docs/webxr.md`.
+- Recording a run: `record_start` and `record_stop` (command line, MCP server), and
+  `startRecording()` / `stopRecording()` in the library and in the page, give a video of the
+  wearer's view, the app's frame or the room from outside. Frames are taken in simulated time, so
+  the video plays at the headset's speed however slowly the machine drew it. It is a WebM file
+  (VP9) encoded by the browser, written by a small WebM writer of this project's own. With it
+  comes a film strip: frames spread evenly over the run in one picture, each marked with its time.
 - What the wearer is looking at: on a device that sees the room, `status` and the commands that
   move the head report `gaze` (the point of the room in the middle of the view, its distance and
   the surface's name), and the new `room` command lists the room's named places and flat surfaces

@@ -138,6 +138,8 @@ JSON Schema.
 | `set_stages`         | Switch stages of the headset's display path on or off (reprojection, lens correction…).                                                                                           |
 | `set_app_frame_time` | Set how long the app is taken to need for a frame, to see it at a low frame rate.                                                                                                 |
 | `screenshot`         | A picture: `--view wearer` (through the lens), `app` (the frame the page drew), `outside` (the simulated room with the wearer in it) or `page` (the browser window).              |
+| `record_start`       | Start recording a video of the wearer's view (or `--view app`, `outside`), in simulated time.                                                                                     |
+| `record_stop`        | End the recording: `--out run.webm` saves the video, and a film strip of it beside it as `run.png`.                                                                               |
 | `evaluate`           | Run JavaScript in the page and return its value: `unworn evaluate "app.state"`.                                                                                                   |
 | `console`            | What the page wrote to its console, and its errors.                                                                                                                               |
 
@@ -158,6 +160,30 @@ delivers it: video from its cameras, moved to where the eyes are with the depth 
 of near things wobble in it and thin things fray, as they do in real see-through headsets, and the
 round outline and the coloured rim are the lens. None of that is the page's doing. For exactly
 what the page drew, and nothing else, use `--view app`.
+
+### Recording a run
+
+```bash
+unworn record_start                       # --view wearer (default), app or outside; --width 640; --fps 30
+unworn look --yaw 90
+unworn click --pixel 385,700
+unworn record_stop --out run.webm         # writes run.webm, and run.png: a film strip of the run
+```
+
+![A film strip: eight frames of a run of 5.6 seconds, each marked with its time. The wearer clicks at a block on the table, turns to the sofa, clicks again, walks forward and turns back](images/film-strip.jpg)
+
+The video's frames are taken as simulated time passes, 30 for each second of it. So it plays at
+the speed of the simulated headset however slowly the machine drew it (a machine with no graphics
+card still gives a smooth video in real time), and the time between commands is not in it. It is
+a WebM file (VP9), encoded by the browser itself.
+
+The film strip is one picture of frames spread evenly over the run, each marked with its time
+(`--strip-frames 8`). It is the run for a reader that takes pictures and not videos: a coding
+agent, a test report, a pull request. Through the MCP server, `record_stop` returns the film strip
+as a picture, and saves the video only if `out` is given.
+
+A recording holds at most 3600 frames (two minutes at 30 a second) and says so if it was cut. The
+video has been played in Chrome; other players have not been tried.
 
 ### When a click does nothing
 
@@ -217,6 +243,10 @@ network). `unworn close` ends it, and it ends by itself after half an hour of no
 - `--depth-texture raw` on `open` is for a page that reads WebXR depth in a shader as the Depth
   Sensing Module describes it; the default suits three.js. See
   [webxr.md](webxr.md#the-simulated-headsets-depth).
+- A page served over plain http from a name other than this machine's own (`http://web:3000/` in
+  a container, an address on the local network) is treated as a secure context all the same.
+  WebXR exists only in secure contexts, so a page that uses it is one where it is deployed; this
+  keeps what such a page uses besides WebXR working under test.
 - `--render-scale 0.5` on `open` asks the page for smaller frames, and `--software` draws in
   software even where there is a graphics card: see the next section.
 
@@ -302,6 +332,8 @@ await unworn.command('look', { yaw: 30 });
 await unworn.command('click', { target: [0, 1.3, -1] });
 const status = await unworn.command('status');
 const picture = unworn.screenshot({ view: 'wearer' }); // a data URL
+await unworn.startRecording({ width: 640 }); // …commands… then:
+const run = await unworn.stopRecording(); // { video: Uint8Array (WebM), strip: data URL, seconds… }
 unworn.commands; // every command with the JSON Schema of its arguments
 ```
 
@@ -348,8 +380,8 @@ test('the trigger switches the cube that is pointed at', async () => {
 `HeadsetPage.open()` takes the options of `unworn open` (`device`, `tracking`, `seed`, `clock`,
 `renderScale`, `headless`, the window's `width` and `height`…), and the page has `enterXR()`,
 `exitXR()`, `command(name, arguments)` for every command in the table above, `screenshot()`,
-`evaluate()` for JavaScript in the page, `logs()` and `newErrors()` for what the page reported,
-and `close()`. `commands` is the list of commands with the JSON Schema of their arguments. The
+`startRecording()` and `stopRecording()` (the video and the film strip as buffers), `evaluate()`
+for JavaScript in the page, `logs()` and `newErrors()` for what the page reported, and `close()`. `commands` is the list of commands with the JSON Schema of their arguments. The
 module is an ES module with type declarations, has no dependencies, and starts the Chrome,
 Chromium or Edge that is installed, over the Chrome DevTools Protocol. On a machine with no
 graphics card, pass `renderScale: 0.25` ([see above](#on-a-machine-with-no-graphics-card)).
@@ -372,5 +404,5 @@ pose, which is what a test of an app usually wants. [The README](../README.md#wh
 lists the stand-ins that remain, and [docs/webxr.md](webxr.md) what the WebXR layer does and does
 not offer.
 
-Not there yet: hand tracking as input (controllers only), recording a run as a video, and starting
-a session on a page that has no button to click (use `evaluate` to call the page's own code).
+Not there yet: hand tracking as input (controllers only), and starting a session on a page that
+has no button to click (use `evaluate` to call the page's own code).

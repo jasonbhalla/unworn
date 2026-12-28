@@ -75,6 +75,45 @@ export interface Picture {
   note?: string;
 }
 
+export interface RecordingRequest {
+  /** What to record: `'wearer'` (default), `'app'` or `'outside'`, as for a screenshot. */
+  view?: 'wearer' | 'app' | 'outside';
+  eye?: 'left' | 'right' | 'both';
+  /** Width of the video in pixels. Default 640. */
+  width?: number;
+  /** Frames for each second of simulated time. Default 30. */
+  fps?: number;
+}
+
+/** A recorded run: the video, and a film strip of it. */
+export interface RecordedRun {
+  /** The video file (WebM, VP9 or VP8). */
+  video: Buffer;
+  mimeType: 'video/webm';
+  codec: string;
+  view: 'wearer' | 'app' | 'outside';
+  width: number;
+  height: number;
+  frames: number;
+  /** How long the video plays: the simulated time that passed, seconds. */
+  seconds: number;
+  /** One PNG of frames spread evenly over the run, each marked with its time. */
+  strip: Buffer;
+  /** The time of each frame of the strip, seconds. */
+  stripTimes: number[];
+  note?: string;
+}
+
+/** True for an address a browser trusts without https: this machine itself. */
+function isLocalHost(hostname: string): boolean {
+  return (
+    hostname === 'localhost' ||
+    hostname.endsWith('.localhost') ||
+    hostname === '[::1]' ||
+    /^127(\.\d+){3}$/.test(hostname)
+  );
+}
+
 export class PageError extends Error {
   override name = 'PageError';
 }
@@ -199,7 +238,13 @@ export class HeadsetPage {
         `"${options.url}" is not a full address. Give one such as http://localhost:5173/.`,
       );
     }
-    const browser = await launchChrome(options);
+    // WebXR exists only in secure contexts (https, or this machine itself), so a page that
+    // uses it is one in production. Served for a test from another name over plain http, the
+    // page is treated as secure all the same, so that what it uses besides WebXR is there too.
+    const args = [...(options.args ?? [])];
+    if (url.protocol === 'http:' && !isLocalHost(url.hostname))
+      args.push(`--unsafely-treat-insecure-origin-as-secure=${url.origin}`);
+    const browser = await launchChrome({ ...options, args });
     try {
       const { cdp } = browser;
       const { targetId } = await cdp.send<{ targetId: string }>('Target.createTarget', {
@@ -513,6 +558,36 @@ export class HeadsetPage {
             note: 'This device shows its wearer nothing of the room: they see only what the page draws, and that is not in this picture. The picture shows where the wearer stands in the simulated room and where the head and the controllers point.',
           }
         : {}),
+    };
+  }
+
+  /**
+   * Start recording a video of the headset. Frames are taken as simulated time passes, so the
+   * video plays at the headset's own speed however slowly the machine draws, and the time
+   * between commands is not in it. `stopRecording()` returns it.
+   */
+  async startRecording(
+    request: RecordingRequest = {},
+  ): Promise<{ width: number; height: number; fps: number; codec: string }> {
+    return (await this.evaluate(`window.unworn.startRecording(${JSON.stringify(request)})`)) as {
+      width: number;
+      height: number;
+      fps: number;
+      codec: string;
+    };
+  }
+
+  /** End the recording: the video, and a film strip of `stripFrames` of its frames (default 8). */
+  async stopRecording(options: { stripFrames?: number } = {}): Promise<RecordedRun> {
+    const made = (await this.evaluate(
+      `window.unworn.stopRecording(${JSON.stringify({ stripFrames: options.stripFrames, as: 'base64' })})`,
+      120_000,
+    )) as Omit<RecordedRun, 'video' | 'strip'> & { video: string; strip: string };
+    return {
+      ...made,
+      video: Buffer.from(made.video, 'base64'),
+      strip: Buffer.from(made.strip.slice(made.strip.indexOf(',') + 1), 'base64'),
+      seconds: Math.round(made.seconds * 1000) / 1000,
     };
   }
 

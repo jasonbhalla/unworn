@@ -1,3 +1,6 @@
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { PassThrough } from 'node:stream';
 import { describe, expect, it } from 'vitest';
 import {
@@ -33,6 +36,25 @@ function fakePage(calls: unknown[][]): PageLike {
     async screenshot(request) {
       calls.push(['screenshot', request]);
       return { data: PNG, mimeType: 'image/png' };
+    },
+    async startRecording(request) {
+      calls.push(['startRecording', request]);
+      return { width: 640, height: 700, fps: request?.fps ?? 30, codec: 'vp9' };
+    },
+    async stopRecording(options) {
+      calls.push(['stopRecording', options]);
+      return {
+        video: Buffer.from('a video'),
+        mimeType: 'video/webm',
+        codec: 'vp9',
+        view: 'wearer',
+        width: 640,
+        height: 700,
+        frames: 31,
+        seconds: 1.033,
+        strip: PNG,
+        stripTimes: [0, 0.5, 1],
+      };
     },
     async evaluate(expression) {
       calls.push(['evaluate', expression]);
@@ -156,6 +178,40 @@ describe('the MCP server, protocol 2026-07-28 (no handshake)', () => {
       data: PNG.toString('base64'),
       mimeType: 'image/png',
     });
+  });
+
+  it('records a run: the film strip comes back as a picture, the video goes to a file', async () => {
+    const { mcp, calls } = server();
+    await mcp.handle(modern('tools/call', call('open', { url: 'http://localhost:5173/' })));
+    const started: any = await mcp.handle(modern('tools/call', call('record_start', { fps: 15 })));
+    expect(JSON.parse(started.result.content[0].text)).toMatchObject({ recording: true, fps: 15 });
+    expect(calls.at(-1)).toEqual(['startRecording', { fps: 15 }]);
+
+    // With nowhere to put it, the video is not kept, and the answer says how to keep it.
+    const unsaved: any = await mcp.handle(modern('tools/call', call('record_stop')));
+    expect(unsaved.result.isError).toBe(false);
+    const told = JSON.parse(unsaved.result.content[0].text);
+    expect(told).toMatchObject({ frames: 31, seconds: 1.033, stripTimes: [0, 0.5, 1] });
+    expect(told.note).toContain('give "out"');
+    expect(told.file).toBeUndefined();
+    expect(unsaved.result.content[1]).toMatchObject({ type: 'image', mimeType: 'image/png' });
+
+    const folder = mkdtempSync(join(tmpdir(), 'unworn-mcp-test-'));
+    try {
+      const out = join(folder, 'runs', 'first.webm');
+      const saved: any = await mcp.handle(
+        modern('tools/call', call('record_stop', { out, stripFrames: 3 })),
+      );
+      expect(calls.at(-1)).toEqual(['stopRecording', { stripFrames: 3 }]);
+      const result = JSON.parse(saved.result.content[0].text);
+      expect(result.file).toBe(out);
+      expect(result.strip).toBe(join(folder, 'runs', 'first.png'));
+      expect(result.note).toBeUndefined();
+      expect(readFileSync(out, 'utf8')).toBe('a video');
+      expect(readFileSync(result.strip)).toEqual(PNG);
+    } finally {
+      rmSync(folder, { recursive: true, force: true });
+    }
   });
 
   it('keeps pages apart by their ids', async () => {

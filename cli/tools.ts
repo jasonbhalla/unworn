@@ -5,10 +5,12 @@
  * The MCP server offers them to an agent as they are; the command-line tool
  * offers them as subcommands. They are the commands of `src/control` (look,
  * walk, point, click, wait, status…) and, around them, the ones that need the
- * browser: open a page, start its XR session, take a picture, run a script,
- * read the console.
+ * browser: open a page, start its XR session, take a picture, record a video,
+ * run a script, read the console.
  */
 
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
 import { commands } from '../src/control/commands.js';
 import { s, validate, type ObjectSchema, type Schema } from '../src/control/schema.js';
 import {
@@ -16,6 +18,8 @@ import {
   type LogEntry,
   type OpenOptions,
   type Picture,
+  type RecordedRun,
+  type RecordingRequest,
   type ScreenshotRequest,
 } from './page.js';
 
@@ -31,6 +35,10 @@ export interface PageLike {
   exitXR(): Promise<void>;
   presenting(): Promise<boolean>;
   screenshot(request?: ScreenshotRequest): Promise<Picture>;
+  startRecording(
+    request?: RecordingRequest,
+  ): Promise<{ width: number; height: number; fps: number; codec: string }>;
+  stopRecording(options?: { stripFrames?: number }): Promise<RecordedRun>;
   evaluate(expression: string): Promise<unknown>;
   logs(options?: { limit?: number; errorsOnly?: boolean }): LogEntry[];
   newErrors(): string[];
@@ -194,6 +202,50 @@ const browserTools: ToolSpec[] = [
     openWorld: false,
   },
   {
+    name: 'record_start',
+    title: 'Start recording a video',
+    description:
+      'Start recording a video of the headset: what the wearer sees (the default), the frame the page drew, or the room from outside. Frames are taken as simulated time passes, so the video plays at the headset\'s own speed however slowly this machine draws, and the time between tools is not in it. Use the tools that move the wearer, then "record_stop", which gives the video and a film strip of it.',
+    inputSchema: withPage(
+      s.object({
+        view: s.choice('What to record.', ['wearer', 'app', 'outside'], 'wearer'),
+        eye: s.choice('Which eye, for "wearer" and "app".', ['left', 'right', 'both'], 'left'),
+        width: s.integer('Width of the video in pixels.', {
+          minimum: 64,
+          maximum: 1920,
+          default: 640,
+        }),
+        fps: s.integer('Frames for each second of simulated time.', {
+          minimum: 1,
+          maximum: 120,
+          default: 30,
+        }),
+      }),
+    ),
+    readOnly: false,
+    openWorld: false,
+  },
+  {
+    name: 'record_stop',
+    title: 'Stop recording',
+    description:
+      'End the recording. Returns a film strip: one picture of frames spread evenly over the run, each marked with its time, which shows the whole run at a glance. With "out", the video is saved there as a WebM file and the film strip beside it as a PNG.',
+    inputSchema: withPage(
+      s.object({
+        out: s.string(
+          'Where to save the video: the path of a .webm file. The film strip is saved beside it, with .png in place of .webm.',
+        ),
+        stripFrames: s.integer('How many frames the film strip shows.', {
+          minimum: 1,
+          maximum: 24,
+          default: 8,
+        }),
+      }),
+    ),
+    readOnly: false,
+    openWorld: false,
+  },
+  {
     name: 'evaluate',
     title: 'Run JavaScript in the page',
     description:
@@ -249,6 +301,7 @@ export const GUIDE = [
   'To aim a controller at something the wearer sees, give "point" or "click" a pixel of the "screenshot" of their view: no coordinates are needed.',
   'Lengths are metres and angles are degrees. Points are given in the WebXR reference space the page draws in (usually "local-floor": the origin on the floor where the wearer stood when the session began, −Z the way they faced, +Y up, +X to the right) unless "space" says otherwise. These are the coordinates in which the page is given the head and the controllers; an app that moves its camera rig within its scene has other coordinates there.',
   'On a device that sees the room, "room" lists the surfaces of the simulated room, and "status" and the tools that move the head say what of it is in the middle of the wearer\'s view ("gaze"): hold what an AR app places against them.',
+  'To see a motion and not only where it ended, record it: "record_start", the tools that move the wearer, then "record_stop", which returns a film strip (frames of the run side by side, each marked with its time) and can save the video.',
   'Simulated time moves only while a tool runs: a tool that moves the head or a hand returns when the motion is over, and "wait" lets time pass. The same tools in the same order give the same frames.',
 ].join('\n');
 
@@ -383,6 +436,50 @@ export class Toolbox {
             ...(picture.note ? { note: picture.note } : {}),
           },
           pictures: [picture],
+        };
+      }
+      case 'record_start':
+        return { value: { recording: true, ...(await page.startRecording(a)) } };
+      case 'record_stop': {
+        const run = await page.stopRecording({ stripFrames: a.stripFrames });
+        const saved: { file?: string; strip?: string } = {};
+        if (typeof a.out === 'string' && a.out) {
+          const file = resolve(a.out);
+          const strip = /\.[A-Za-z0-9]+$/.test(file)
+            ? file.replace(/\.[A-Za-z0-9]+$/, '.png')
+            : `${file}.png`;
+          mkdirSync(dirname(file), { recursive: true });
+          writeFileSync(file, run.video);
+          writeFileSync(strip, run.strip);
+          saved.file = file;
+          saved.strip = strip;
+        }
+        return {
+          value: {
+            view: run.view,
+            mimeType: run.mimeType,
+            codec: run.codec,
+            width: run.width,
+            height: run.height,
+            frames: run.frames,
+            seconds: run.seconds,
+            bytes: run.video.length,
+            stripTimes: run.stripTimes,
+            ...saved,
+            ...(run.note || !saved.file
+              ? {
+                  note: [
+                    run.note,
+                    saved.file
+                      ? ''
+                      : 'The video was not saved: give "out" the path of a .webm file to keep it.',
+                  ]
+                    .filter(Boolean)
+                    .join(' '),
+                }
+              : {}),
+          },
+          pictures: [{ data: run.strip, mimeType: 'image/png' }],
         };
       }
       case 'evaluate':

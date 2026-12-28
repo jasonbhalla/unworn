@@ -364,6 +364,118 @@ describe('opening pages', () => {
     expect(virtual.share).toBeGreaterThan(0.005);
   });
 
+  it('records a run as a video in simulated time, with a film strip of it', async () => {
+    const page = await open({ device: 'virtual-reality' });
+    try {
+      await page.enterXR();
+      // The wearer faces the red cube; the green one is a quarter turn to the left.
+      const started = await page.startRecording({ width: 320, fps: 30 });
+      expect(started).toMatchObject({ width: 320, fps: 30 });
+      expect(started.height % 2).toBe(0);
+      await expect(page.startRecording()).rejects.toThrow('already running');
+      const before = (await page.command<{ timeMs: number }>('status')).timeMs;
+      await page.command('look', { yaw: 90 });
+      await page.command('wait', { ms: 300 });
+      const elapsed = ((await page.command<{ timeMs: number }>('status')).timeMs - before) / 1000;
+      const run = await page.stopRecording({ stripFrames: 4 });
+      await expect(page.stopRecording()).rejects.toThrow('No recording is running');
+
+      // As long as the simulated time that passed, at 30 frames for each second of it,
+      // however long the machine took.
+      expect(run.seconds).toBeGreaterThan(elapsed);
+      expect(run.seconds).toBeLessThan(elapsed + 0.1);
+      expect(Math.abs(run.frames - elapsed * 30)).toBeLessThan(3);
+      expect(run.mimeType).toBe('video/webm');
+      expect([...run.video.subarray(0, 4)]).toEqual([0x1a, 0x45, 0xdf, 0xa3]);
+
+      // The film strip: four frames from the first moment to the last, red first, green last.
+      expect(run.stripTimes).toHaveLength(4);
+      expect(run.stripTimes[0]).toBe(0);
+      expect(run.stripTimes[3]).toBeCloseTo(run.seconds, 1);
+      const strip = decodePng(run.strip);
+      const column = (index: number, test: (r: number, g: number, b: number) => boolean) => {
+        const from = Math.floor((strip.width * index) / 4);
+        const to = Math.floor((strip.width * (index + 1)) / 4);
+        let hits = 0;
+        for (let y = 0; y < strip.height; y++)
+          for (let x = from; x < to; x++) {
+            const i = (y * strip.width + x) * 4;
+            if (test(strip.data[i], strip.data[i + 1], strip.data[i + 2])) hits++;
+          }
+        return hits / ((to - from) * strip.height);
+      };
+      expect(column(0, isRed)).toBeGreaterThan(0.01);
+      expect(column(0, isGreen)).toBe(0);
+      expect(column(3, isGreen)).toBeGreaterThan(0.01);
+      expect(column(3, isRed)).toBe(0);
+
+      // The video itself, played by the browser: its length, and what its first and last
+      // frames show.
+      const played = (await page.evaluate(`(async () => {
+        const bytes = Uint8Array.from(atob(${JSON.stringify(run.video.toString('base64'))}), (c) => c.charCodeAt(0));
+        const video = document.createElement('video');
+        video.muted = true;
+        video.src = URL.createObjectURL(new Blob([bytes], { type: 'video/webm' }));
+        await new Promise((ok, no) => {
+          video.onloadedmetadata = ok;
+          video.onerror = () => no(new Error('The video does not play: ' + video.error?.message));
+        });
+        const canvas = document.createElement('canvas');
+        canvas.width = video.videoWidth;
+        canvas.height = video.videoHeight;
+        const ctx = canvas.getContext('2d', { willReadFrequently: true });
+        const shares = [];
+        for (const time of [0, video.duration - 0.02]) {
+          video.currentTime = time;
+          await new Promise((ok) => (video.onseeked = ok));
+          ctx.drawImage(video, 0, 0);
+          const d = ctx.getImageData(0, 0, canvas.width, canvas.height).data;
+          let red = 0, green = 0;
+          for (let i = 0; i < d.length; i += 4) {
+            if (d[i] > 150 && d[i + 1] < 90 && d[i + 2] < 90) red++;
+            if (d[i + 1] > 150 && d[i] < 90 && d[i + 2] < 90) green++;
+          }
+          shares.push({ red: red / (d.length / 4), green: green / (d.length / 4) });
+        }
+        return { duration: video.duration, width: video.videoWidth, height: video.videoHeight, shares };
+      })()`)) as {
+        duration: number;
+        width: number;
+        height: number;
+        shares: { red: number; green: number }[];
+      };
+      expect(played.duration).toBeCloseTo(run.seconds, 1);
+      expect([played.width, played.height]).toEqual([run.width, run.height]);
+      expect(played.shares[0].red).toBeGreaterThan(0.01);
+      expect(played.shares[0].green).toBe(0);
+      expect(played.shares[1].green).toBeGreaterThan(0.01);
+      expect(played.shares[1].red).toBe(0);
+    } finally {
+      await page.close();
+    }
+  });
+
+  it('treats a page served over plain http from another name as secure, as WebXR pages are', async () => {
+    // The name is made to lead to this machine; the browser would not trust it by itself.
+    const named = url.replace('127.0.0.1', 'app.unworn-test.example');
+    const page = await open({
+      url: named,
+      device: 'virtual-reality',
+      args: ['--host-resolver-rules=MAP app.unworn-test.example 127.0.0.1'],
+    });
+    try {
+      expect(await page.evaluate('location.hostname')).toBe('app.unworn-test.example');
+      expect(await page.evaluate('isSecureContext')).toBe(true);
+      // So what a page has only in a secure context is there: here, the video encoder.
+      await page.enterXR();
+      await page.startRecording({ width: 128 });
+      await page.command('wait', { ms: 100 });
+      expect((await page.stopRecording()).frames).toBeGreaterThan(2);
+    } finally {
+      await page.close();
+    }
+  });
+
   it('waits for a button that the page makes after it has loaded', async () => {
     const page = await open({ url: `${url}?late=1200`, device: 'virtual-reality' });
     try {
@@ -514,6 +626,16 @@ describe('the command-line tool', () => {
 
       const value = await unworn('evaluate', 'app.mode');
       expect(value).toEqual({ value: 'immersive-vr' });
+
+      // A recording between two commands, saved where the command line says.
+      expect((await unworn('record_start', '--width', '128')).recording).toBe(true);
+      await unworn('look', '--yaw', '20');
+      const video = join(folder, 'runs', 'turn.webm');
+      const recorded = await unworn('record_stop', '--out', video);
+      expect(recorded.file).toBe(video);
+      expect(recorded.strip).toBe(join(folder, 'runs', 'turn.png'));
+      expect(readFileSync(video).length).toBe(recorded.bytes);
+      expect(decodePng(readFileSync(recorded.strip)).width).toBeGreaterThan(128);
 
       const failed = await run(process.execPath, [
         cli,

@@ -33,6 +33,7 @@ import { NS_PER_MS } from '../sim/clock.js';
 import { createLivingRoom } from '../sim/room.js';
 import type { World } from '../sim/world.js';
 import { installWebXR } from '../webxr/install.js';
+import { Recorder, type RecorderResult } from './recorder.js';
 import type {
   RuntimeDepthTextureEncoding,
   RuntimeSubmission,
@@ -118,6 +119,40 @@ export interface ScreenshotOptions {
   format?: 'png' | 'jpeg';
 }
 
+export interface RecordingOptions {
+  /** What to record: as for a screenshot. Default `'wearer'`. */
+  view?: 'wearer' | 'app' | 'outside';
+  /** Which eye, for the wearer's view and the app's frame. Default `'left'`. */
+  eye?: EyeName | 'both';
+  /** Width of the video in pixels. Default 640. */
+  width?: number;
+  /** Frames for each second of simulated time. Default 30. */
+  fps?: number;
+  /** Bits per second. Default: a tenth of a bit for every pixel of every frame. */
+  bitrate?: number;
+}
+
+/** What a recording gives when it is stopped. */
+export interface Recording extends Omit<RecorderResult, 'video'> {
+  /** The video file: its bytes, or with `as: 'base64'` the same as text. */
+  video: Uint8Array | string;
+  mimeType: 'video/webm';
+  view: 'wearer' | 'app' | 'outside';
+  /** Says so if the recording reached the greatest length a video may have. */
+  note?: string;
+}
+
+/** The most frames one recording holds: two minutes at 30 a second. */
+const MAX_RECORDED_FRAMES = 3600;
+
+function toBase64(bytes: Uint8Array): string {
+  let text = '';
+  // In pieces: a call takes only so many arguments.
+  for (let at = 0; at < bytes.length; at += 0x8000)
+    text += String.fromCharCode(...bytes.subarray(at, at + 0x8000));
+  return btoa(text);
+}
+
 /** A command as a script or an agent is told about it: no code, only its description. */
 export type CommandDescription = Pick<
   CommandDefinition,
@@ -184,6 +219,16 @@ export class Unworn {
   private lastPicture: { width: number; height: number } | null = null;
   /** False while a command runs a stretch whose frames nobody will look at. */
   private keepPictures = true;
+  /** The recording that is running, if one is. */
+  private recorder: Recorder | null = null;
+  private recordingState: {
+    picture: ScreenshotOptions;
+    startNs: number;
+    /** When the next frame is due, microseconds from the start. */
+    nextUs: number;
+    /** True once the recording has reached its greatest length. */
+    cut: boolean;
+  } | null = null;
   /** The commands run one after another: each waits here for the one before. */
   private queue: Promise<unknown> = Promise.resolve();
   private gl: GL | null = null;
@@ -351,11 +396,15 @@ export class Unworn {
   /** Let `ms` of simulated time pass, and the page's own waiting work run. */
   private async step(ms: number, seen: boolean): Promise<void> {
     if (this.options.clock === 'manual' || !this.raf) {
-      this.keepPictures = seen || this.options.pictures === 'always';
+      this.keepPictures = seen || this.options.pictures === 'always' || this.recorder !== null;
       try {
         this.advance(ms);
       } finally {
         this.keepPictures = true;
+      }
+      if (this.recorder) {
+        this.recordFrame();
+        await this.recorder.caughtUp();
       }
       this.owesYield = true;
       // The page's tasks get their turn after every step where that costs nothing to speak
@@ -421,12 +470,30 @@ export class Unworn {
    * default), the frame the app drew, or the room from outside.
    */
   screenshot(options: ScreenshotOptions = {}): string {
+    const { canvas, width, height, eyes } = this.render(options);
+    this.lastPicture = { width, height };
+    if ((options.view ?? 'wearer') === 'wearer') this.wearerPicture = { width, eyes };
+    // The overlay sets the canvas back to its own size the next time it draws.
+    return options.format === 'jpeg'
+      ? canvas.toDataURL('image/jpeg', 0.85)
+      : canvas.toDataURL('image/png');
+  }
+
+  /**
+   * Draw a picture of the headset now on this installation's own canvas. `even` makes the
+   * height an even number, as a video encoder needs.
+   */
+  private render(
+    options: ScreenshotOptions,
+    even = false,
+  ): { canvas: HTMLCanvasElement; width: number; height: number; eyes: EyeName[] } {
     const view = this.ensureView();
     const canvas = this.canvas,
       gl = this.gl;
     if (!canvas || !gl) throw new Error('Unworn: no canvas to draw on');
     const kind = options.view ?? 'wearer';
-    const width = Math.round(Math.min(Math.max(options.width ?? 960, 64), 4096));
+    let width = Math.round(Math.min(Math.max(options.width ?? 960, 64), 4096));
+    if (even) width -= width % 2;
     const eyes: EyeName[] = options.eye === 'both' ? ['left', 'right'] : [options.eye ?? 'left'];
     // The overlay shares this canvas: it draws itself again at its next turn.
     this.overlayStale = true;
@@ -448,10 +515,9 @@ export class Unworn {
           ? (rect, eye) => view.drawEyeBuffer(eye, rect)
           : (rect, eye) => view.drawEyeView(eye, rect);
     }
-    canvas.width = width;
-    canvas.height = height;
-    this.lastPicture = { width, height };
-    if (kind === 'wearer') this.wearerPicture = { width, eyes: [...eyes] };
+    if (even) height += height % 2;
+    if (canvas.width !== width) canvas.width = width;
+    if (canvas.height !== height) canvas.height = height;
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
     gl.disable(gl.SCISSOR_TEST);
     gl.viewport(0, 0, width, height);
@@ -459,10 +525,98 @@ export class Unworn {
     gl.clear(gl.COLOR_BUFFER_BIT);
     const each = Math.floor(width / eyes.length);
     eyes.forEach((eye, i) => draw({ x: i * each, y: 0, width: each, height }, eye));
-    // The overlay sets the canvas back to its own size the next time it draws.
-    return options.format === 'jpeg'
-      ? canvas.toDataURL('image/jpeg', 0.85)
-      : canvas.toDataURL('image/png');
+    return { canvas, width, height, eyes: [...eyes] };
+  }
+
+  /** True while a recording is running. */
+  get recording(): boolean {
+    return this.recorder !== null;
+  }
+
+  /**
+   * Start recording a video of the headset: what the wearer sees (the default), the frame the
+   * app drew, or the room from outside. Frames are taken as simulated time passes, `fps` of
+   * them for each second of it, so the video plays at the headset's own speed however long the
+   * machine took to draw it. `stopRecording()` returns the video.
+   */
+  startRecording(
+    options: RecordingOptions = {},
+  ): Promise<{ width: number; height: number; fps: number; codec: string }> {
+    const run = this.queue.then(async () => {
+      if (this.recorder) throw new Error('A recording is already running: stop it first.');
+      const fps = Math.min(Math.max(Math.round(options.fps ?? 30), 1), 120);
+      const picture: ScreenshotOptions = {
+        view: options.view ?? 'wearer',
+        eye: options.eye ?? 'left',
+        width: Math.min(Math.max(options.width ?? 640, 64), 1920),
+      };
+      // Drawn once to learn the size of the picture.
+      const { width, height } = this.render(picture, true);
+      this.overlayStale = true;
+      const recorder = await Recorder.create(width, height, { fps, bitrate: options.bitrate });
+      this.recorder = recorder;
+      this.recordingState = { picture, startNs: this.headset.nowNs, nextUs: 0, cut: false };
+      this.recordFrame();
+      return { width, height, fps, codec: recorder.codec };
+    });
+    this.queue = run.catch(() => undefined);
+    return run;
+  }
+
+  /**
+   * End the recording and return the video (WebM), with a film strip: one picture of frames
+   * spread evenly over the run, each marked with its time.
+   */
+  stopRecording(
+    options: { stripFrames?: number; as?: 'bytes' | 'base64' } = {},
+  ): Promise<Recording> {
+    const run = this.queue.then(async () => {
+      const recorder = this.recorder;
+      const state = this.recordingState;
+      if (!recorder || !state) throw new Error('No recording is running.');
+      try {
+        // The state at the end, if time has moved since the last frame.
+        this.recordFrame(true);
+        const result = await recorder.finish(options.stripFrames);
+        return {
+          ...result,
+          video: options.as === 'base64' ? toBase64(result.video) : result.video,
+          mimeType: 'video/webm' as const,
+          view: state.picture.view ?? 'wearer',
+          ...(state.cut
+            ? {
+                note: `The recording stopped taking frames after ${MAX_RECORDED_FRAMES}, the most one video holds.`,
+              }
+            : {}),
+        };
+      } finally {
+        recorder.cancel();
+        this.recorder = null;
+        this.recordingState = null;
+        this.overlayStale = true;
+      }
+    });
+    this.queue = run.catch(() => undefined);
+    return run;
+  }
+
+  /** Take a frame of the recording if one is due (or, with `now`, if time has moved at all). */
+  private recordFrame(now = false): void {
+    const recorder = this.recorder;
+    const state = this.recordingState;
+    if (!recorder || !state) return;
+    const us = Math.round((this.headset.nowNs - state.startNs) / 1000);
+    if (now ? us <= recorder.lastUs : us < state.nextUs) return;
+    if (recorder.frames >= MAX_RECORDED_FRAMES) {
+      state.cut = true;
+      return;
+    }
+    const { canvas } = this.render(state.picture, true);
+    this.overlayStale = true;
+    recorder.add(canvas, us);
+    // The next is due at the next whole frame period after this one.
+    const period = 1e6 / recorder.fps;
+    state.nextUs = (Math.floor(us / period + 1e-6) + 1) * period;
   }
 
   /**
@@ -488,6 +642,9 @@ export class Unworn {
 
   /** Take Unworn off the page: end any session and put back what `install()` replaced. */
   uninstall(): void {
+    this.recorder?.cancel();
+    this.recorder = null;
+    this.recordingState = null;
     this.restorePageTime?.();
     this.restorePageTime = null;
     this.uninstallWebXR();
@@ -550,6 +707,7 @@ export class Unworn {
       const elapsed = this.lastTick ? Math.min(now - this.lastTick, 50) : 0;
       this.applyKeys(elapsed / 1000);
       if (elapsed > 0) this.advance(elapsed);
+      this.recordFrame();
     }
     this.lastTick = now;
     if (this.root && this.canvas) {
