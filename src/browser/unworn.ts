@@ -17,6 +17,7 @@
 import {
   commands,
   runCommand,
+  type AppSpace,
   type CommandDefinition,
   type ControlTarget,
   type SightLine,
@@ -27,6 +28,7 @@ import { createContext, type GL } from '../gl/gl.js';
 import { HeadsetView, type Rect } from '../gl/headset-view.js';
 import { Headset, type EyeName } from '../headset/headset.js';
 import { HeadsetRuntime } from '../headset/xr-runtime.js';
+import { pose } from '../math/index.js';
 import { NS_PER_MS } from '../sim/clock.js';
 import { createLivingRoom } from '../sim/room.js';
 import type { World } from '../sim/world.js';
@@ -122,6 +124,13 @@ export type CommandDescription = Pick<
   'name' | 'summary' | 'details' | 'params' | 'readOnly'
 >;
 
+/** Which of the two kinds of room-fixed space a reference space type is; null for `viewer`. */
+function spaceKind(type: string): 'local' | 'local-floor' | null {
+  if (type === 'local' || type === 'unbounded') return 'local';
+  if (type === 'local-floor' || type === 'bounded-floor') return 'local-floor';
+  return null;
+}
+
 /** Let the page's waiting work run (promises, messages, timers that are due) before going on. */
 function nextTask(): Promise<void> {
   return new Promise((resolve) => {
@@ -163,8 +172,11 @@ export class Unworn {
   /** True if the overlay no longer shows the present state. */
   private overlayStale = true;
   private overlaySize = '';
-  /** The kind of reference space the page asked for last: where its own coordinates live. */
-  private appSpace: 'local' | 'local-floor' | null = null;
+  /**
+   * The reference space the page draws in: the one it last asked the viewer's pose in, and
+   * before its first frame the one it asked for last.
+   */
+  private appSpace: AppSpace | null = null;
   /** The `select` and `squeeze` events the page has been given and no command has reported yet. */
   private readonly inputEvents: { type: string; hand: string }[] = [];
   /** The size and the eyes of the last picture of the wearer's view: what `pixel` counts in. */
@@ -229,11 +241,25 @@ export class Unworn {
     this.uninstallWebXR = installWebXR(globalThis, this.runtime, {
       requireUserActivation: this.options.requireUserActivation,
       // Which reference space the page works in, so that the commands can take and give points
-      // in the page's own coordinates.
+      // in the page's own coordinates. Until the page draws a frame, the space it asked for last
+      // is the best guess; from then on it is the space the page asks the viewer's pose in,
+      // wherever the page has moved it.
       onReferenceSpace: (type, mode) => {
+        if (mode === 'inline' || this.appSpace?.localFromSpace) return;
+        const kind = spaceKind(type);
+        if (kind) this.appSpace = { type: kind };
+      },
+      onViewerPose: (space, mode) => {
         if (mode === 'inline') return;
-        if (type === 'local' || type === 'unbounded') this.appSpace = 'local';
-        else if (type === 'local-floor' || type === 'bounded-floor') this.appSpace = 'local-floor';
+        const kind = spaceKind(space.type);
+        if (!kind) return;
+        const o = space.originOffset;
+        this.appSpace = {
+          type: kind,
+          localFromSpace: pose.clone(space.originFromSpace),
+          moved:
+            Math.hypot(o.p[0], o.p[1], o.p[2]) > 1e-9 || Math.hypot(o.q[0], o.q[1], o.q[2]) > 1e-9,
+        };
       },
       // What the page was sent for a press of a control, so that the command that pressed it
       // can say so.

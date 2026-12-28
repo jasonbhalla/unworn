@@ -22,6 +22,7 @@ import {
   defineInterface,
   domError,
   guardConstructor,
+  reportException,
   requireArguments,
 } from './internal.js';
 import type { ConstructKey } from './internal.js';
@@ -29,7 +30,7 @@ import { layerFramebufferSize } from './layer.js';
 import { XRPose, XRView, XRViewerPose } from './pose.js';
 import type { RuntimeFov } from './runtime.js';
 import type { XRSession } from './session.js';
-import { XRReferenceSpace, XRSpace, populatePose, sessionOfSpace } from './space.js';
+import { XRReferenceSpace, XRSpace, locateSpace, populatePose, sessionOfSpace } from './space.js';
 import type { FrameState, SessionState } from './state.js';
 
 function inactive(): DOMException {
@@ -93,6 +94,23 @@ export class XRFrame {
       );
     }
     const session = frame.session;
+    const watcher = session.options.onViewerPose;
+    if (watcher) {
+      // For a tool that wants to know which coordinates the page draws in.
+      const located = locateSpace(referenceSpace, frame.data);
+      if (located) {
+        const { type, offset } = referenceSpace[STATE];
+        try {
+          watcher(
+            { type, originFromSpace: located.originFromSpace, originOffset: offset },
+            session.mode,
+          );
+        } catch (error) {
+          // A listener's mistake is not the page's.
+          reportException(error, session.options.onError);
+        }
+      }
+    }
     const result = populatePose(frame, session.viewerSpace, referenceSpace);
     if (result === null) return null;
     const render = session.activeRenderState[STATE];

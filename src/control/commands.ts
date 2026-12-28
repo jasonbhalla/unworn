@@ -34,11 +34,8 @@ export interface ControlTarget {
   headset: Headset;
   /** The WebXR device the page sees, if there is a page. */
   runtime?: HeadsetRuntime | null;
-  /**
-   * The kind of reference space the page asked for last, if it is known:
-   * where the page's own coordinates live.
-   */
-  appSpace?: () => 'local' | 'local-floor' | null;
+  /** The reference space the page draws in, if it is known: where its coordinates live. */
+  appSpace?: () => AppSpace | null;
   /**
    * The wearer's line of sight through a pixel of the picture of their view,
    * in the room: the picture as `screenshot` would give it now, with the size
@@ -61,6 +58,18 @@ export interface ControlTarget {
    * each frame's picture while `seen` is false.
    */
   step(ms: number, seen: boolean): Promise<void> | void;
+}
+
+/** The reference space a page draws in. */
+export interface AppSpace {
+  type: 'local' | 'local-floor';
+  /**
+   * Where the space is in the session's `local` space, once the page has drawn a frame in it.
+   * Without it, the plain space of that type is meant.
+   */
+  localFromSpace?: Pose;
+  /** True if the page has given the space an origin offset, as a teleport does. */
+  moved?: boolean;
 }
 
 /** What `ControlTarget.sightLine` answers. */
@@ -98,7 +107,7 @@ const LOOK_SPEED = 120;
 const SETTLE_LIMIT_MS = 30_000;
 
 const spaceParam = s.choice(
-  'The space the point is given in. "app": the WebXR reference space the page itself uses, in which it is given the head and the controllers (the simulated room if no session is running). These are the coordinates of the app\'s scene too, unless the app moves its camera rig. "local", "local-floor": those reference spaces, whatever the page uses. "world": the simulated room.',
+  'The space the point is given in. "app": the WebXR reference space the page draws in, in which it is given the head and the controllers, also after the page has moved it, as a teleport does (the simulated room if no session is running). These are the coordinates of the app\'s scene too, unless the app moves its camera rig. "local", "local-floor": those reference spaces, whatever the page uses. "world": the simulated room.',
   SPACES,
   'app',
 );
@@ -128,14 +137,28 @@ function worldFromLocal(t: ControlTarget): Pose | null {
   return t.runtime?.worldFromOrigin ?? null;
 }
 
-/** Which space `"app"` is now: the page's own if a session runs, and otherwise the room. */
-function appSpace(t: ControlTarget): 'local' | 'local-floor' | 'world' {
+/**
+ * What `"app"` is now, by name: the space the page draws in if a session runs, and otherwise
+ * the room.
+ */
+function appSpace(t: ControlTarget): string {
   if (!worldFromLocal(t)) return 'world';
-  return t.appSpace?.() ?? 'local';
+  const app = t.appSpace?.();
+  if (!app) return 'local';
+  return app.moved ? `${app.type}, moved by the page` : app.type;
+}
+
+/** Where the space that `"app"` means is in the room. */
+function worldFromApp(t: ControlTarget): Pose {
+  const local = worldFromLocal(t);
+  if (!local) return pose.identity();
+  const app = t.appSpace?.();
+  if (app?.localFromSpace) return pose.compose(local, app.localFromSpace);
+  return worldFromSpace(t, app?.type ?? 'local');
 }
 
 function worldFromSpace(t: ControlTarget, space: Space): Pose {
-  if (space === 'app') space = appSpace(t);
+  if (space === 'app') return worldFromApp(t);
   if (space === 'world') return pose.identity();
   const local = worldFromLocal(t);
   if (!local) {
@@ -199,7 +222,7 @@ function headState(t: ControlTarget) {
   const h = t.headset;
   const head = h.wearer.kinematics.worldFromHead;
   const space = appSpace(t);
-  const inSpace = pose.compose(pose.inverse(worldFromSpace(t, space)), head);
+  const inSpace = pose.compose(pose.inverse(worldFromApp(t)), head);
   const [yaw, pitch, roll] = quat.toYawPitchRoll(inSpace.q);
   return {
     space,
@@ -214,7 +237,7 @@ function headState(t: ControlTarget) {
 function handState(t: ControlTarget, hand: Handedness) {
   const state = t.headset.hands.state(hand);
   const space = appSpace(t);
-  const frame = worldFromSpace(t, space);
+  const frame = worldFromApp(t);
   const pressed = CONTROLLER_BUTTONS.filter((b) => state.buttons[b].pressed);
   return {
     space,
@@ -271,10 +294,7 @@ export function status(t: ControlTarget) {
           peakArcmin: round(registration.peakArcmin, 2),
           roomLagArcmin: round(registration.worldLagArcmin, 2),
           measuredAt: point(
-            pose.inverseTransformPoint(
-              worldFromSpace(t, appSpace(t)),
-              h.registrationPoint ?? h.probe,
-            ),
+            pose.inverseTransformPoint(worldFromApp(t), h.registrationPoint ?? h.probe),
           ),
         }
       : null,
@@ -293,7 +313,7 @@ export function status(t: ControlTarget) {
       anchors: Object.fromEntries(
         Object.entries(h.world.anchors).map(([name, p]) => [
           name,
-          point(pose.inverseTransformPoint(worldFromSpace(t, appSpace(t)), p)),
+          point(pose.inverseTransformPoint(worldFromApp(t), p)),
         ]),
       ),
     },

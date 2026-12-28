@@ -94,8 +94,8 @@ that differ by the group's position and rotation: take that away from a point of
 with `--pixel`. A point that turns out to be behind the wearer is pointed at all the same, and the
 result says so in a `note`. `--space world` gives a point in the simulated room, and `--space local`
 or `local-floor` names a reference space whatever the page uses. Lengths are metres, angles
-degrees; positive yaw turns left, positive pitch looks up. (A page that moves the wearer with an
-offset reference space is not followed either: points stay in the space as first asked for.)
+degrees; positive yaw turns left, positive pitch looks up. A page that moves its reference space, as a teleport does, is followed: a point is read in the
+space as the page uses it now, and results name it `local-floor, moved by the page`.
 
 **The wearer is a body, not a camera.** The head turns about the neck with limits on how fast, the
 hands hang from shoulders and reach only an arm's length, and walking stops short of walls and

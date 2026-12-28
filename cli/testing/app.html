@@ -141,7 +141,15 @@
             : null;
         await gl.makeXRCompatible();
         session.updateRenderState({ baseLayer: new XRWebGLLayer(session, gl) });
-        const space = await session.requestReferenceSpace('local-floor');
+        let space = await session.requestReferenceSpace('local-floor');
+        // A page may ask for a space it does not draw in, and may move the one it draws in.
+        app.askForLocal = () => session.requestReferenceSpace('local').then(() => true);
+        app.teleport = (x, y, z, degrees = 0) => {
+          const half = (degrees * Math.PI) / 360;
+          space = space.getOffsetReferenceSpace(
+            new XRRigidTransform({ x, y, z }, { x: 0, y: Math.sin(half), z: 0, w: Math.cos(half) }),
+          );
+        };
         session.addEventListener('select', (event) => {
           const pose = event.frame.getPose(event.inputSource.targetRaySpace, space);
           const m = pose.transform.matrix;

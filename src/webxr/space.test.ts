@@ -91,6 +91,44 @@ describe('reference spaces', () => {
     expect(errors.map((error) => (error as Error).message)).toEqual(['a listener that fails']);
   });
 
+  it('tells a listener which space the page asks the viewer pose in, and where it is', async () => {
+    const runtime = new FakeRuntime();
+    const asked: { type: string; at: number[]; offset: number[]; mode: string }[] = [];
+    const { session, errors } = await startSession(runtime, 'immersive-vr', ALL_SPACES, {
+      onViewerPose: (space, mode) => {
+        asked.push({
+          type: space.type,
+          at: Array.from(space.originFromSpace.p),
+          offset: Array.from(space.originOffset.p),
+          mode,
+        });
+        if (space.type === 'local') throw new Error('a listener that fails');
+      },
+    });
+    const local = await session.requestReferenceSpace('local');
+    const floor = await session.requestReferenceSpace('local-floor');
+    const moved = floor.getOffsetReferenceSpace(new XRRigidTransform({ x: 2, y: 0, z: -1 }));
+    runtime.head = HEAD;
+    // A listener that throws does not cost the page its pose.
+    expect(inFrame(runtime, session, (frame) => frame.getViewerPose(local))).not.toBeNull();
+    inFrame(runtime, session, (frame) => frame.getViewerPose(floor));
+    inFrame(runtime, session, (frame) => frame.getViewerPose(moved));
+    // getPose is not the page drawing: nothing is reported for it.
+    inFrame(runtime, session, (frame) => frame.getPose(local, floor));
+    const height = runtime.originHeightAboveFloor();
+    expect(asked.map((entry) => `${entry.mode} ${entry.type}`)).toEqual([
+      'immersive-vr local',
+      'immersive-vr local-floor',
+      'immersive-vr local-floor',
+    ]);
+    expect(maxDifference(asked[0].at, [0, 0, 0])).toBeLessThan(1e-12);
+    expect(maxDifference(asked[1].at, [0, -height, 0])).toBeLessThan(1e-12);
+    expect(maxDifference(asked[1].offset, [0, 0, 0])).toBeLessThan(1e-12);
+    expect(maxDifference(asked[2].at, [2, -height, -1])).toBeLessThan(1e-12);
+    expect(maxDifference(asked[2].offset, [2, 0, -1])).toBeLessThan(1e-12);
+    expect(errors.map((error) => (error as Error).message)).toEqual(['a listener that fails']);
+  });
+
   it("'unbounded' is the tracking origin too", async () => {
     const runtime = new FakeRuntime();
     const { session } = await startSession(runtime, 'immersive-vr', ALL_SPACES);

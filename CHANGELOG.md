@@ -7,6 +7,10 @@ versions will follow [Semantic Versioning](https://semver.org/) once there is a 
 
 ### Changed
 
+- The commands take and give points in the reference space the page asks the viewer's pose in
+  (a new option of the WebXR layer, `onViewerPose`), where they used the space the page had asked
+  for last. A page that asks for several spaces is read rightly, and a space the page moves, as a
+  teleport does, is followed.
 - The canvas of an immersive session is cleared before each animation frame (colour, depth and
   stencil), as a device's own framebuffer is. The page's WebGL state is left as it was.
 - Node 22.12 or newer is required (was 20.19).

@@ -395,6 +395,50 @@ describe('opening pages', () => {
     }
   });
 
+  it('speaks the coordinates the page draws in, also after the page has moved them', async () => {
+    const page = await open({ device: 'virtual-reality' });
+    const cube = [0, 1.6, -1.5];
+    /** How far the ray the page was given with its last select passes from the red cube. */
+    const miss = async () => {
+      const selects = (await page.evaluate('app.selects')) as {
+        origin: number[];
+        direction: number[];
+      }[];
+      const { origin, direction } = selects[selects.length - 1];
+      const to = cube.map((v, i) => v - origin[i]);
+      const along = to.reduce((sum, v, i) => sum + v * direction[i], 0);
+      return Math.hypot(...to.map((v, i) => v - along * direction[i]));
+    };
+    try {
+      await page.enterXR();
+      // The page asks for a second space, which it does not draw in. The commands keep to the
+      // one it asks the viewer's pose in.
+      await page.evaluate('app.askForLocal()');
+      await page.command('wait', { ms: 50 });
+      const before = (await page.command('status')) as Record<string, any>;
+      expect(before.session.referenceSpace).toBe('local-floor');
+      expect(before.head.position[1]).toBeGreaterThan(1.5);
+      await page.command('click', { target: cube });
+      expect(await miss()).toBeLessThan(0.05);
+
+      // The page moves its space, as a teleport does: half a metre aside and a twelfth of a
+      // turn. The cube is drawn at the same coordinates as before, which is now another place.
+      await page.evaluate('app.teleport(0.5, 0, 0.3, 30)');
+      await page.command('wait', { ms: 50 });
+      const after = (await page.command('status')) as Record<string, any>;
+      expect(after.session.referenceSpace).toBe('local-floor, moved by the page');
+      // The head is reported where the page itself is told it is.
+      const head = (await page.evaluate('app.head')) as number[];
+      for (let i = 0; i < 3; i++) expect(after.head.position[i]).toBeCloseTo(head[i], 1);
+      expect(Math.abs(after.head.position[0] - before.head.position[0])).toBeGreaterThan(0.2);
+      // And a point is taken in the moved coordinates: the same numbers reach the cube again.
+      await page.command('click', { target: cube });
+      expect(await miss()).toBeLessThan(0.05);
+    } finally {
+      await page.close();
+    }
+  });
+
   it('says when nothing answers at the address', async () => {
     await expect(open({ url: 'http://127.0.0.1:9/' })).rejects.toThrow(
       /Could not open .*127\.0\.0\.1:9/,

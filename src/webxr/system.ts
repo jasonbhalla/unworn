@@ -3,6 +3,7 @@
  * creates sessions, and keeps the rules about how many may run at once.
  */
 
+import type { PoseLike } from '../math/index.js';
 import { readDepthStateInit, resolveDepthConfiguration } from './depth.js';
 import type { DepthRequest, XRDepthStateInit } from './depth.js';
 import { resolveFeatures } from './features.js';
@@ -27,6 +28,15 @@ import {
   shutdownSession,
 } from './session.js';
 import type { ResolvedOptions } from './state.js';
+
+/** The reference space a page asked for the viewer's pose in: what `onViewerPose` is given. */
+export interface ViewerPoseSpace {
+  type: XRReferenceSpaceType;
+  /** The pose of the space in the device's tracking origin, for this frame. */
+  originFromSpace: PoseLike;
+  /** The origin offset the page gave the space: the identity unless it made an offset space. */
+  originOffset: PoseLike;
+}
 
 /** Settings for the WebXR layer. All are optional. */
 export interface WebXROptions {
@@ -62,6 +72,14 @@ export interface WebXROptions {
    * coordinates the page works in.
    */
   onReferenceSpace?: (type: XRReferenceSpaceType, mode: XRSessionMode) => void;
+  /**
+   * Called each time the page asks a frame for the viewer's pose, with the reference space it
+   * asked in: its type, its pose in the device's tracking origin (where the `local` space is)
+   * and the origin offset the page has given it. Not part of WebXR: it lets a tool that drives
+   * the page speak the coordinates the page draws in, also after the page has moved its space,
+   * as a teleport does.
+   */
+  onViewerPose?: (space: ViewerPoseSpace, mode: XRSessionMode) => void;
   /**
    * Called after the page has been given a `select` or `squeeze` event, or the start or end of
    * one, with the event's type and the hand of its input source. Not part of WebXR: it lets a
@@ -120,6 +138,7 @@ export function resolveOptions(options: WebXROptions, target: object): ResolvedO
     requireXRCompatible: options.requireXRCompatible === true,
     onError: options.onError,
     onReferenceSpace: options.onReferenceSpace,
+    onViewerPose: options.onViewerPose,
     onInputSourceEvent: options.onInputSourceEvent,
     scheduleInlineFrame:
       options.scheduleInlineFrame ??

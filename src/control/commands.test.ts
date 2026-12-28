@@ -199,6 +199,47 @@ describe('the commands', () => {
     expect(odd.note).toContain('Aim with "pixel"');
   });
 
+  it('take and give points in the space the page draws in, wherever the page has moved it', async () => {
+    const t = target();
+    const head = pose.clone(t.headset.wearer.kinematics.worldFromHead);
+    // A session whose `local` space is the room turned a quarter to the left about a point,
+    // and a page that draws in a floor space it has moved within that.
+    const worldFromLocal = pose.pose([1, 1.6, 2], quat.fromYawPitchRoll(Math.PI / 2, 0, 0));
+    const localFromSpace = pose.pose([0.5, -1.6, -1], quat.fromYawPitchRoll(-0.4, 0, 0));
+    t.runtime = {
+      sessionMode: 'immersive-vr',
+      worldFromOrigin: worldFromLocal,
+      originHeightAboveFloor: () => 1.6,
+    } as unknown as HeadsetRuntime;
+    t.appSpace = () => ({ type: 'local-floor', localFromSpace, moved: true });
+    const worldFromSpace = pose.compose(worldFromLocal, localFromSpace);
+
+    const status = (await runCommand(t, 'status', {})) as {
+      session: { referenceSpace: string };
+      head: { space: string; position: number[] };
+    };
+    expect(status.session.referenceSpace).toBe('local-floor, moved by the page');
+    expect(status.head.space).toBe('local-floor, moved by the page');
+    const expected = pose.inverseTransformPoint(worldFromSpace, head.p);
+    for (let i = 0; i < 3; i++) expect(status.head.position[i]).toBeCloseTo(expected[i], 3);
+
+    // A point given in that space is pointed at where it is in the room.
+    const inSpace = pose.inverseTransformPoint(
+      worldFromSpace,
+      pose.transformPoint(head, [0.2, -0.3, -1.5]),
+    );
+    await runCommand(t, 'point', { target: [...inSpace] });
+    const ray = t.headset.hands.state('right').worldFromRay;
+    const local = pose.inverseTransformPoint(ray, pose.transformPoint(head, [0.2, -0.3, -1.5]));
+    expect(local[2]).toBeLessThan(0);
+    expect(Math.hypot(local[0], local[1])).toBeLessThan(0.01);
+
+    // Before the page has drawn a frame, only the kind of space is known: the plain one is meant.
+    t.appSpace = () => ({ type: 'local-floor' });
+    const plain = (await runCommand(t, 'status', {})) as { head: { space: string } };
+    expect(plain.head.space).toBe('local-floor');
+  });
+
   it('say what the page was sent for a click', async () => {
     const t = target();
     // A page with no session is sent nothing.
