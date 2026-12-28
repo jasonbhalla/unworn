@@ -7,11 +7,19 @@
  * the wearer would see through the lens over the page, until the session ends.
  *
  * A person drives the wearer with the mouse and keyboard. A script drives it
- * through the object `install()` returns (also `window.unworn`): the same
- * `Headset` the rest of the project uses, so the head, the hands and every
- * stage's switch are there, and with `clock: 'manual'` time moves only when
- * the script says, so a test sees the same frames on every run.
+ * through the object `install()` returns (also `window.unworn`):
+ * `command('look', { yaw: 30 })` and the other commands of `src/control`,
+ * `screenshot()`, and underneath them the same `Headset` the rest of the
+ * project uses. With `clock: 'manual'` time moves only when the script says,
+ * so a test sees the same frames on every run.
  */
+
+import {
+  commands,
+  runCommand,
+  type CommandDefinition,
+  type ControlTarget,
+} from '../control/commands.js';
 
 import { deviceProfiles, type DeviceProfile, type DeviceProfileName } from '../display/profile.js';
 import { createContext, type GL } from '../gl/gl.js';
@@ -42,6 +50,67 @@ export interface UnwornOptions {
   controls?: boolean;
   /** Ask for a user gesture before an immersive session, as a browser does. Default false. */
   requireUserActivation?: boolean;
+  /**
+   * How the headset knows where the head is. `'stand-in'` (default): it is told
+   * the true pose, so the page gets exact poses. `'vio'`: the headset's own
+   * tracker, working from the simulated cameras and inertial sensor; it needs
+   * about a second of simulated time to start, and its poses carry its error.
+   */
+  tracking?: 'stand-in' | 'vio';
+  /**
+   * What `performance.now()` tells the page. `'simulated'` gives the headset's
+   * clock, so that an app which times its animation with it moves in step with
+   * the frames it is given; `'real'` leaves it alone. Default: `'simulated'`
+   * with the manual clock, `'real'` otherwise.
+   */
+  pageTime?: 'simulated' | 'real';
+  /**
+   * `'always'` (default): the picture of every frame the page draws is kept,
+   * so the overlay shows each one. `'when-needed'`: while a command runs with
+   * the manual clock, only the frames that can still be on the display when it
+   * returns are kept. Much faster where pictures are drawn in software and
+   * nobody is watching.
+   */
+  pictures?: 'always' | 'when-needed';
+  /**
+   * Keep this installation: a later `install()` on the page returns it instead
+   * of replacing it. Tools that put Unworn into a page set this, so that a page
+   * which installs Unworn itself is still driven by the tool.
+   */
+  pinned?: boolean;
+}
+
+export interface ScreenshotOptions {
+  /**
+   * `'wearer'` (default): what the wearer sees through the lens. `'app'`: the
+   * frame the page drew, before the headset touched it. `'outside'`: the room
+   * from outside, with the wearer and the controllers in it.
+   */
+  view?: 'wearer' | 'app' | 'outside';
+  /** Which eye, for the wearer's view and the app's frame. Default `'left'`. */
+  eye?: EyeName | 'both';
+  /** Width of the picture in pixels. Default 960. Its height follows from what is shown. */
+  width?: number;
+  /** `'png'` (default) or `'jpeg'`. */
+  format?: 'png' | 'jpeg';
+}
+
+/** A command as a script or an agent is told about it: no code, only its description. */
+export type CommandDescription = Pick<
+  CommandDefinition,
+  'name' | 'summary' | 'details' | 'params' | 'readOnly'
+>;
+
+/** Let the page's waiting work run (promises, messages, timers that are due) before going on. */
+function nextTask(): Promise<void> {
+  return new Promise((resolve) => {
+    const channel = new MessageChannel();
+    channel.port1.onmessage = () => {
+      channel.port1.close();
+      resolve();
+    };
+    channel.port2.postMessage(0);
+  });
 }
 
 const HINT =
@@ -50,11 +119,22 @@ const HINT =
 export class Unworn {
   readonly headset: Headset;
   readonly runtime: HeadsetRuntime;
+  /** True if a later `install()` leaves this installation in place. */
+  readonly pinned: boolean;
   /** Draws the headset's pictures. Made when the first session starts. */
   view: HeadsetView | null = null;
 
-  private readonly options: Required<Omit<UnwornOptions, 'device' | 'world' | 'seed'>>;
+  private readonly options: Required<
+    Omit<UnwornOptions, 'device' | 'world' | 'seed' | 'tracking' | 'pinned'>
+  >;
   private readonly uninstallWebXR: () => void;
+  private restorePageTime: (() => void) | null = null;
+  /** The kind of reference space the page asked for last: where its own coordinates live. */
+  private appSpace: 'local' | 'local-floor' | null = null;
+  /** False while a command runs a stretch whose frames nobody will look at. */
+  private keepPictures = true;
+  /** The commands run one after another: each waits here for the one before. */
+  private queue: Promise<unknown> = Promise.resolve();
   private gl: GL | null = null;
   private root: HTMLElement | null = null;
   private canvas: HTMLCanvasElement | null = null;
@@ -67,11 +147,15 @@ export class Unworn {
   private readonly cleanups: (() => void)[] = [];
 
   constructor(options: UnwornOptions = {}) {
+    const clock = options.clock ?? 'realtime';
+    this.pinned = options.pinned ?? false;
     this.options = {
-      clock: options.clock ?? 'realtime',
+      clock,
       overlay: options.overlay ?? true,
       controls: options.controls ?? true,
       requireUserActivation: options.requireUserActivation ?? false,
+      pageTime: options.pageTime ?? (clock === 'manual' ? 'simulated' : 'real'),
+      pictures: options.pictures ?? 'always',
     };
     const profile =
       typeof options.device === 'object'
@@ -82,6 +166,7 @@ export class Unworn {
       profile,
       world: options.world ?? createLivingRoom(options.seed ?? 1),
       seed: options.seed ?? 1,
+      tracking: options.tracking ?? 'stand-in',
     });
     this.runtime = new HeadsetRuntime(this.headset, {
       capture: (frame, submission, opaque) => this.capture(frame, submission, opaque),
@@ -90,13 +175,116 @@ export class Unworn {
     this.uninstallWebXR = installWebXR(globalThis, this.runtime, {
       requireUserActivation: this.options.requireUserActivation,
     });
+    if (this.options.pageTime === 'simulated') this.simulatePageTime();
+    this.watchReferenceSpaces();
+  }
+
+  /**
+   * Note which reference space the page asks for, so that the commands can
+   * take and give points in the page's own coordinates.
+   */
+  private watchReferenceSpaces(): void {
+    type Session = { requestReferenceSpace(type: string): Promise<unknown> };
+    const prototype = (globalThis as { XRSession?: { prototype: Session } }).XRSession?.prototype;
+    if (!prototype) return;
+    const request = prototype.requestReferenceSpace;
+    const note = (type: string) => {
+      if (type === 'local' || type === 'unbounded') this.appSpace = 'local';
+      else if (type === 'local-floor' || type === 'bounded-floor') this.appSpace = 'local-floor';
+    };
+    prototype.requestReferenceSpace = function (this: Session, type: string) {
+      const space = request.call(this, type);
+      // Only a space the page was given counts.
+      space.then(
+        () => note(type),
+        () => undefined,
+      );
+      return space;
+    };
+  }
+
+  /** Make `performance.now()` read the headset's clock, until `uninstall()`. */
+  private simulatePageTime(): void {
+    const clock = globalThis.performance;
+    if (!clock) return;
+    const own = Object.getOwnPropertyDescriptor(clock, 'now');
+    Object.defineProperty(clock, 'now', {
+      configurable: true,
+      writable: true,
+      value: () => this.headset.nowNs / NS_PER_MS,
+    });
+    this.restorePageTime = () => {
+      if (own) Object.defineProperty(clock, 'now', own);
+      else delete (clock as { now?: unknown }).now;
+    };
   }
 
   // ------------------------------------------------------------------- for scripts
 
+  /**
+   * The commands that drive the wearer and the headset, each with a name, a
+   * description and a JSON Schema of its arguments (`params`).
+   */
+  get commands(): CommandDescription[] {
+    return commands.map(({ name, summary, details, params, readOnly }) => ({
+      name,
+      summary,
+      ...(details ? { details } : {}),
+      params,
+      ...(readOnly ? { readOnly } : {}),
+    }));
+  }
+
+  /**
+   * Run a command: `await unworn.command('look', { yaw: 30 })`. Resolves with
+   * the command's result (plain JSON) when what it asked for has happened: a
+   * command that moves the head or a hand lets simulated time pass until the
+   * motion is over. Commands given together run one after another. Rejects
+   * with a message that says what to change if the arguments do not fit.
+   */
+  command(name: string, params: Record<string, unknown> = {}): Promise<unknown> {
+    const target: ControlTarget = {
+      headset: this.headset,
+      runtime: this.runtime,
+      appSpace: () => this.appSpace,
+      step: (ms, seen) => this.step(ms, seen),
+    };
+    const run = this.queue.then(() => runCommand(target, name, params));
+    this.queue = run.catch(() => undefined);
+    return run;
+  }
+
   /** Move simulated time on by `ms` milliseconds, running the page's frames that fall in it. */
   advance(ms: number): void {
     this.headset.advance(Math.round(ms * NS_PER_MS));
+  }
+
+  /** Let `ms` of simulated time pass, and the page's own waiting work run. */
+  private async step(ms: number, seen: boolean): Promise<void> {
+    if (this.options.clock === 'manual' || !this.raf) {
+      this.keepPictures = seen || this.options.pictures === 'always';
+      try {
+        this.advance(ms);
+      } finally {
+        this.keepPictures = true;
+      }
+      await nextTask();
+      return;
+    }
+    // Real time: wait for the display's clock to carry the simulation that far.
+    const target = this.headset.nowNs + Math.round(ms * NS_PER_MS);
+    while (this.raf && this.headset.nowNs < target) {
+      const before = this.headset.nowNs;
+      await new Promise<void>((resolve) => {
+        const timer = setTimeout(resolve, 250);
+        requestAnimationFrame(() => {
+          clearTimeout(timer);
+          resolve();
+        });
+      });
+      // A tab that is not being shown gets no frames: move time on by hand.
+      if (this.headset.nowNs === before) this.headset.advance(target - before);
+    }
   }
 
   /** True while the page has an immersive session. */
@@ -110,17 +298,54 @@ export class Unworn {
   }
 
   /**
-   * What the wearer sees now, as a PNG data URL. `eye` picks one eye; left out,
-   * it is the view as shown over the page. Needs a session to have started.
+   * A picture of the headset now, as a data URL: what the wearer sees (the
+   * default), the frame the app drew, or the room from outside.
    */
-  snapshot(): string {
-    if (!this.canvas || !this.view) throw new Error('Unworn: no session has started yet');
-    this.draw();
-    return this.canvas.toDataURL('image/png');
+  screenshot(options: ScreenshotOptions = {}): string {
+    const view = this.ensureView();
+    const canvas = this.canvas,
+      gl = this.gl;
+    if (!canvas || !gl) throw new Error('Unworn: no canvas to draw on');
+    const kind = options.view ?? 'wearer';
+    const width = Math.round(Math.min(Math.max(options.width ?? 960, 64), 4096));
+    const eyes: EyeName[] = options.eye === 'both' ? ['left', 'right'] : [options.eye ?? 'left'];
+
+    let height: number;
+    let draw: (rect: Rect, eye: EyeName) => void;
+    if (kind === 'outside') {
+      eyes.length = 1;
+      height = Math.round(width * 0.625);
+      draw = (rect) => view.drawOutside(rect);
+    } else {
+      // An optical see-through eye sees the whole world: any shape will do.
+      const each = view.viewAspect(eyes[0]) || 4 / 3;
+      height = Math.round(width / eyes.length / each);
+      const stereo = view.stereo;
+      view.stereo = eyes.length > 1 || eyes[0] === 'right' || stereo;
+      draw =
+        kind === 'app'
+          ? (rect, eye) => view.drawEyeBuffer(eye, rect)
+          : (rect, eye) => view.drawEyeView(eye, rect);
+    }
+    canvas.width = width;
+    canvas.height = height;
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    gl.disable(gl.SCISSOR_TEST);
+    gl.viewport(0, 0, width, height);
+    gl.clearColor(0, 0, 0, 1);
+    gl.clear(gl.COLOR_BUFFER_BIT);
+    const each = Math.floor(width / eyes.length);
+    eyes.forEach((eye, i) => draw({ x: i * each, y: 0, width: each, height }, eye));
+    // The overlay sets the canvas back to its own size the next time it draws.
+    return options.format === 'jpeg'
+      ? canvas.toDataURL('image/jpeg', 0.85)
+      : canvas.toDataURL('image/png');
   }
 
   /** Take Unworn off the page: end any session and put back what `install()` replaced. */
   uninstall(): void {
+    this.restorePageTime?.();
+    this.restorePageTime = null;
     this.uninstallWebXR();
     this.sessionEnded();
     this.view?.dispose();
@@ -146,7 +371,7 @@ export class Unworn {
     opaque: boolean,
   ): void {
     const [left, right] = submission.viewports;
-    if (!left || !right) return;
+    if (!left || !right || !this.keepPictures) return;
     this.ensureView().setAppImage(
       frame,
       submission.canvas as TexImageSource,
@@ -164,6 +389,7 @@ export class Unworn {
   }
 
   private sessionEnded(): void {
+    this.appSpace = null;
     if (this.raf) cancelAnimationFrame(this.raf);
     this.raf = 0;
     for (const cleanup of this.cleanups.splice(0)) cleanup();
@@ -415,10 +641,12 @@ const CONTROL_KEYS = new Set([
 /**
  * Install Unworn on this page. Call it before the page asks for
  * `navigator.xr`. Returns the object that drives the simulation, which is also
- * left on `window.unworn`.
+ * left on `window.unworn`. If a tool has already put Unworn into the page to
+ * drive it, that installation is kept and returned, whatever the options.
  */
 export function install(options: UnwornOptions = {}): Unworn {
   const scope = globalThis as { unworn?: Unworn };
+  if (scope.unworn?.pinned) return scope.unworn;
   scope.unworn?.uninstall();
   const unworn = new Unworn(options);
   scope.unworn = unworn;
