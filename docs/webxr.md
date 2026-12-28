@@ -42,13 +42,14 @@ they load, and three.js looks for `XRWebGLBinding` when its renderer is construc
 
 `createXRSystem(runtime, options?)` makes the `XRSystem` object without touching any global.
 
-| Option                  | Default                                               | Meaning                                                                                                                                                                  |
-| ----------------------- | ----------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `requireUserActivation` | `false`                                               | Reject `requestSession()` with `SecurityError` unless there is a user gesture, as a browser does. Off by default so that scripts and tests can start a session directly. |
-| `hasUserActivation`     | `navigator.userActivation.isActive` of `target`       | How to tell whether there is a user gesture.                                                                                                                             |
-| `requireXRCompatible`   | `false`                                               | Make `new XRWebGLLayer()` throw `InvalidStateError` for an immersive session unless the context was made XR compatible, as a browser does.                               |
-| `onError`               | `reportError()`, or a rethrow from a new task         | Receives exceptions thrown by the page's frame callbacks.                                                                                                                |
-| `scheduleInlineFrame`   | `requestAnimationFrame` of `target`, or a 16 ms timer | Schedules one frame of an inline session; returns a function that cancels it.                                                                                            |
+| Option                  | Default                                               | Meaning                                                                                                                                                                     |
+| ----------------------- | ----------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `requireUserActivation` | `false`                                               | Reject `requestSession()` with `SecurityError` unless there is a user gesture, as a browser does. Off by default so that scripts and tests can start a session directly.    |
+| `hasUserActivation`     | `navigator.userActivation.isActive` of `target`       | How to tell whether there is a user gesture.                                                                                                                                |
+| `requireXRCompatible`   | `false`                                               | Make `new XRWebGLLayer()` throw `InvalidStateError` for an immersive session unless the context was made XR compatible, as a browser does.                                  |
+| `onError`               | `reportError()`, or a rethrow from a new task         | Receives exceptions thrown by the page's frame callbacks.                                                                                                                   |
+| `onReferenceSpace`      | none                                                  | Called with the type and the session's mode each time a session gives the page a reference space. Not part of WebXR: for a tool that wants to speak the page's coordinates. |
+| `scheduleInlineFrame`   | `requestAnimationFrame` of `target`, or a 16 ms timer | Schedules one frame of an inline session; returns a function that cancels it.                                                                                               |
 
 ## What is implemented
 

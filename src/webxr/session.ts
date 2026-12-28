@@ -528,7 +528,14 @@ export class XRSession extends EventTarget {
       );
     }
     const Class = wanted === 'bounded-floor' ? XRBoundedReferenceSpace : XRReferenceSpace;
-    return Promise.resolve(new Class(CONSTRUCT, state, wanted));
+    const space = new Class(CONSTRUCT, state, wanted);
+    try {
+      state.options.onReferenceSpace?.(wanted, state.mode);
+    } catch (error) {
+      // A listener's mistake is not the page's: the page still gets its space.
+      reportException(error, state.options.onError);
+    }
+    return Promise.resolve(space);
   }
 
   /**

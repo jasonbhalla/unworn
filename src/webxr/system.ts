@@ -17,6 +17,7 @@ import {
 } from './internal.js';
 import type { ConstructKey } from './internal.js';
 import type { XRImmersiveSessionMode, XRRuntime, XRSessionMode } from './runtime.js';
+import type { XRReferenceSpaceType } from './space.js';
 import {
   XRSession,
   createSession,
@@ -55,6 +56,12 @@ export interface WebXROptions {
    * error surfaces as an uncaught exception.
    */
   onError?: (error: unknown) => void;
+  /**
+   * Called each time a session gives the page a reference space, with its type and the
+   * session's mode. Not part of WebXR: it lets a tool that drives the page learn which
+   * coordinates the page works in.
+   */
+  onReferenceSpace?: (type: XRReferenceSpaceType, mode: XRSessionMode) => void;
   /**
    * Schedules one frame of an inline session and returns a function that cancels it. Default:
    * `requestAnimationFrame` of the global object the layer is installed on, or a 16 ms timer where
@@ -106,6 +113,7 @@ export function resolveOptions(options: WebXROptions, target: object): ResolvedO
       options.hasUserActivation ?? (() => globals.navigator?.userActivation?.isActive === true),
     requireXRCompatible: options.requireXRCompatible === true,
     onError: options.onError,
+    onReferenceSpace: options.onReferenceSpace,
     scheduleInlineFrame:
       options.scheduleInlineFrame ??
       ((callback) => {

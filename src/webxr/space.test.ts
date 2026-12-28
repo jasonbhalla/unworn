@@ -73,6 +73,24 @@ describe('reference spaces', () => {
     ).toBe(0);
   });
 
+  it('tells a listener which reference spaces the page was given', async () => {
+    const runtime = new FakeRuntime();
+    const given: string[] = [];
+    const { session, errors } = await startSession(runtime, 'immersive-vr', undefined, {
+      onReferenceSpace: (type, mode) => {
+        given.push(`${mode} ${type}`);
+        if (type === 'viewer') throw new Error('a listener that fails');
+      },
+    });
+    await session.requestReferenceSpace('local');
+    // One that is refused is not reported.
+    expect(await rejection(session.requestReferenceSpace('local-floor'))).toBe('NotSupportedError');
+    // A listener that throws does not cost the page its space.
+    expect(await session.requestReferenceSpace('viewer')).toBeInstanceOf(XRReferenceSpace);
+    expect(given).toEqual(['immersive-vr local', 'immersive-vr viewer']);
+    expect(errors.map((error) => (error as Error).message)).toEqual(['a listener that fails']);
+  });
+
   it("'unbounded' is the tracking origin too", async () => {
     const runtime = new FakeRuntime();
     const { session } = await startSession(runtime, 'immersive-vr', ALL_SPACES);

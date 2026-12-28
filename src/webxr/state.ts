@@ -22,7 +22,7 @@ import type { XRHitTestSource, XRTransientInputHitTestSource } from './hit-test.
 import type { XRInputSource, XRInputSourceArray } from './input.js';
 import type { XRWebGLLayer } from './layer.js';
 import type { XRRenderState, XRSession } from './session.js';
-import type { XRReferenceSpace, XRSpace } from './space.js';
+import type { XRReferenceSpace, XRReferenceSpaceType, XRSpace } from './space.js';
 
 /** Settings an embedder can change; see `WebXROptions` in system.ts for their meaning. */
 export interface ResolvedOptions {
@@ -30,6 +30,7 @@ export interface ResolvedOptions {
   hasUserActivation: () => boolean;
   requireXRCompatible: boolean;
   onError: ((error: unknown) => void) | undefined;
+  onReferenceSpace: ((type: XRReferenceSpaceType, mode: XRSessionMode) => void) | undefined;
   scheduleInlineFrame: (callback: (time: number) => void) => () => void;
 }
 

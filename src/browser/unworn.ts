@@ -222,33 +222,15 @@ export class Unworn {
     });
     this.uninstallWebXR = installWebXR(globalThis, this.runtime, {
       requireUserActivation: this.options.requireUserActivation,
+      // Which reference space the page works in, so that the commands can take and give points
+      // in the page's own coordinates.
+      onReferenceSpace: (type, mode) => {
+        if (mode === 'inline') return;
+        if (type === 'local' || type === 'unbounded') this.appSpace = 'local';
+        else if (type === 'local-floor' || type === 'bounded-floor') this.appSpace = 'local-floor';
+      },
     });
     if (this.options.pageTime === 'simulated') this.simulatePageTime();
-    this.watchReferenceSpaces();
-  }
-
-  /**
-   * Note which reference space the page asks for, so that the commands can
-   * take and give points in the page's own coordinates.
-   */
-  private watchReferenceSpaces(): void {
-    type Session = { requestReferenceSpace(type: string): Promise<unknown> };
-    const prototype = (globalThis as { XRSession?: { prototype: Session } }).XRSession?.prototype;
-    if (!prototype) return;
-    const request = prototype.requestReferenceSpace;
-    const note = (type: string) => {
-      if (type === 'local' || type === 'unbounded') this.appSpace = 'local';
-      else if (type === 'local-floor' || type === 'bounded-floor') this.appSpace = 'local-floor';
-    };
-    prototype.requestReferenceSpace = function (this: Session, type: string) {
-      const space = request.call(this, type);
-      // Only a space the page was given counts.
-      space.then(
-        () => note(type),
-        () => undefined,
-      );
-      return space;
-    };
   }
 
   /** Make `performance.now()` read the headset's clock, until `uninstall()`. */
