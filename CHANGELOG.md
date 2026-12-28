@@ -13,6 +13,9 @@ versions will follow [Semantic Versioning](https://semver.org/) once there is a 
   or a GPU.
 - A view of the room from outside, with the wearer in it, the headset's field of view and the path
   of the head.
+- The wearer's hands and controllers: at rest, held ready, aimed at a point or reaching to one, with
+  triggers, squeeze, buttons and a thumbstick, moving as arms do. Shown in the view from outside.
+- `Headset.app`: a real application can draw the app's frames in place of the built-in content.
 - Device profiles: a mixed-reality headset, a virtual-reality headset and see-through glasses.
 - The explorer: a page with a switch for every stage, live measurements, scripted head motion and
   slow motion.

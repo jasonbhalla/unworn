@@ -13,12 +13,13 @@
 import { m4, pose, quat } from '../math/index.js';
 import type { Pose } from '../math/index.js';
 import type { FovTangents } from '../display/profile.js';
-import { createAvatar } from '../sim/avatar.js';
+import { FOREARM, UPPER_ARM, createAvatar, solveElbow } from '../sim/avatar.js';
+import { shoulderInTorso, type Handedness } from '../sim/hands.js';
 import type { World } from '../sim/world.js';
 import { RenderTarget, type GL } from './gl.js';
 import type { Holograms } from './holograms.js';
 import { LineBatch, type Rgba } from './lines.js';
-import { MeshGL, type WorldRenderer } from './world-renderer.js';
+import { MeshGL, type Prop, type WorldRenderer } from './world-renderer.js';
 
 /** A camera that circles a point. Angles in radians, distance in metres. */
 export interface OrbitCamera {
@@ -48,6 +49,10 @@ export interface OutsideScene {
   timeNs: number;
   /** Where the head truly is. */
   worldFromHead: Pose;
+  /** Where the body stands, which way the torso faces, and the height of the eyes. */
+  torso: { x: number; z: number; yaw: number; eyeHeight: number };
+  /** Where the hands truly are, and whether to draw the ray each controller points along. */
+  hands: { name: Handedness; worldFromGrip: Pose; worldFromRay: Pose; ray: boolean }[];
   /** Where the headset believes the head is, if that is worth drawing as well. */
   estimatedWorldFromHead?: Pose;
   /** The left eye's pose in the head, and what it sees through the lens. */
@@ -63,11 +68,18 @@ const TRAIL_LENGTH = 120;
 const FRUSTUM: Rgba = [0.35, 0.88, 0.83, 0.9];
 const FRUSTUM_FAR: Rgba = [0.35, 0.88, 0.83, 0.0];
 const TRAIL: Rgba = [1.0, 0.78, 0.3, 0.9];
+const RAY: Rgba = [1.0, 1.0, 1.0, 0.85];
+const RAY_FAR: Rgba = [1.0, 1.0, 1.0, 0.0];
+const Y_AXIS = [0, 1, 0];
 
 export class OutsideView {
   private readonly lines: LineBatch;
   private readonly head: MeshGL;
   private readonly body: MeshGL;
+  private readonly limb: MeshGL;
+  private readonly hand: MeshGL;
+  private readonly controllerHandle: MeshGL;
+  private readonly controllerFront: MeshGL;
   private readonly eyeHeight: number;
   private target: RenderTarget | null = null;
   private readonly trail: [number, number, number][] = [];
@@ -83,6 +95,10 @@ export class OutsideView {
     const avatar = createAvatar();
     this.head = new MeshGL(gl, avatar.head);
     this.body = new MeshGL(gl, avatar.body);
+    this.limb = new MeshGL(gl, avatar.limb);
+    this.hand = new MeshGL(gl, avatar.hand);
+    this.controllerHandle = new MeshGL(gl, avatar.controllerHandle);
+    this.controllerFront = new MeshGL(gl, avatar.controllerFront);
     this.eyeHeight = avatar.eyeHeight;
   }
 
@@ -117,28 +133,72 @@ export class OutsideView {
     const projection = m4.perspective(camera.fovY, width / height, 0.2, 60);
     const viewProj = m4.mul(projection, view);
 
-    // The wearer: the head at its true pose, the body upright beneath it and turned the same way.
+    // The wearer: the head at its true pose, the body upright beneath it facing the way
+    // the torso faces, and each arm from its shoulder to where the hand is.
     const head = scene.worldFromHead;
-    const forward = quat.rotate(head.q, [0, 0, -1]);
-    const yaw = Math.atan2(-forward[0], -forward[2]);
-    const bodyScale = Math.max(0.5, head.p[1] / this.eyeHeight);
-    const bodyModel = m4.fromRotationTranslationScale(
-      quat.fromAxisAngle([0, 1, 0], yaw),
-      [head.p[0], 0, head.p[2]],
-      [1, bodyScale, 1],
+    const torso = scene.torso;
+    const worldFromTorso = pose.pose(
+      [torso.x, 0, torso.z],
+      quat.fromAxisAngle([0, 1, 0], torso.yaw),
     );
+    const bodyModel = m4.fromRotationTranslationScale(worldFromTorso.q, worldFromTorso.p, [
+      1,
+      Math.max(0.5, torso.eyeHeight / this.eyeHeight),
+      1,
+    ]);
+    const props: Prop[] = [
+      { mesh: this.head, model: pose.toMat4(head) },
+      { mesh: this.body, model: bodyModel },
+    ];
+    const segment = (from: ArrayLike<number>, to: ArrayLike<number>, radius: number): Prop => {
+      const d = [to[0] - from[0], to[1] - from[1], to[2] - from[2]];
+      const length = Math.hypot(d[0], d[1], d[2]) || 1e-6;
+      return {
+        mesh: this.limb,
+        model: m4.fromRotationTranslationScale(
+          quat.fromTo(Y_AXIS, [d[0] / length, d[1] / length, d[2] / length]),
+          from,
+          [radius, length, radius],
+        ),
+      };
+    };
+    for (const hand of scene.hands) {
+      const side = hand.name === 'left' ? -1 : 1;
+      const shoulder = pose.transformPoint(
+        worldFromTorso,
+        shoulderInTorso(hand.name, torso.eyeHeight),
+      );
+      // A relaxed elbow hangs down, a little out and back.
+      const pole = quat.rotate(worldFromTorso.q, [side * 0.5, -1, 0.35]);
+      const reach = [
+        hand.worldFromGrip.p[0] - shoulder[0],
+        hand.worldFromGrip.p[1] - shoulder[1],
+        hand.worldFromGrip.p[2] - shoulder[2],
+      ];
+      const far = Math.hypot(reach[0], reach[1], reach[2]);
+      // A hand further away than the arm is long is drawn where the arm ends.
+      const k = Math.min(1, (UPPER_ARM + FOREARM - 1e-3) / (far || 1));
+      const palm = [
+        shoulder[0] + reach[0] * k,
+        shoulder[1] + reach[1] * k,
+        shoulder[2] + reach[2] * k,
+      ];
+      const elbow = solveElbow(shoulder, palm, pole);
+      props.push(
+        segment(shoulder, elbow, 0.046),
+        segment(elbow, palm, 0.038),
+        { mesh: this.hand, model: pose.toMat4(hand.worldFromGrip) },
+        { mesh: this.controllerHandle, model: pose.toMat4(hand.worldFromGrip) },
+        { mesh: this.controllerFront, model: pose.toMat4(hand.worldFromRay) },
+      );
+    }
 
     this.target.bind();
     gl.depthMask(true);
     gl.clearColor(0.012, 0.016, 0.022, 1);
     gl.clearDepth(1);
     gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
-    this.worldRenderer.render(view, projection, {
-      props: [
-        { mesh: this.head, model: pose.toMat4(head) },
-        { mesh: this.body, model: bodyModel },
-      ],
-    });
+    this.worldRenderer.render(view, projection, { props });
     this.holograms.render(view, projection, eye, scene.contentTime);
 
     // What the headset shows of the world: the edges of the left eye's field of view.
@@ -158,6 +218,11 @@ export class OutsideView {
       return pose.transformPoint(worldFromEye, [(x / n) * reach, (y / n) * reach, -reach / n]);
     });
     for (const c of corners) lines.segment(worldFromEye.p, c, FRUSTUM, FRUSTUM_FAR);
+    for (const hand of scene.hands) {
+      if (!hand.ray) continue;
+      const origin = hand.worldFromRay.p;
+      lines.segment(origin, pose.transformPoint(hand.worldFromRay, [0, 0, -1.6]), RAY, RAY_FAR);
+    }
     if (this.trail.length > 1) {
       for (let i = 0; i + 1 < this.trail.length; i++) {
         const a = (i + 1) / this.trail.length;
@@ -176,7 +241,15 @@ export class OutsideView {
 
   dispose(): void {
     this.target?.dispose();
-    this.head.dispose();
-    this.body.dispose();
+    for (const mesh of [
+      this.head,
+      this.body,
+      this.limb,
+      this.hand,
+      this.controllerHandle,
+      this.controllerFront,
+    ]) {
+      mesh.dispose();
+    }
   }
 }

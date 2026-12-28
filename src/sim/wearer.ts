@@ -163,6 +163,10 @@ export class Wearer {
   private yawTarget: number;
   private pitchTarget: number;
 
+  // The torso turns after the gaze, slowly: a quick shake of the head leaves it nearly still.
+  private torsoYaw: number;
+  private torsoYawVel = 0;
+
   // Live walking command, in the frame of the gaze heading.
   private walkForward = 0;
   private walkRight = 0;
@@ -216,6 +220,7 @@ export class Wearer {
     this.pitch = c.pitch;
     this.yawTarget = c.yaw;
     this.pitchTarget = c.pitch;
+    this.torsoYaw = c.yaw;
 
     this.restless = c.restlessness;
 
@@ -343,9 +348,23 @@ export class Wearer {
     return out;
   }
 
-  /** Where the body stands on the floor, and the voluntary gaze angles. */
-  get stance(): { x: number; z: number; yaw: number; pitch: number; eyeHeight: number } {
-    return { x: this.x, z: this.z, yaw: this.yaw, pitch: this.pitch, eyeHeight: this.height };
+  /** Where the body stands on the floor, the voluntary gaze angles, and which way the torso faces. */
+  get stance(): {
+    x: number;
+    z: number;
+    yaw: number;
+    pitch: number;
+    eyeHeight: number;
+    torsoYaw: number;
+  } {
+    return {
+      x: this.x,
+      z: this.z,
+      yaw: this.yaw,
+      pitch: this.pitch,
+      eyeHeight: this.height,
+      torsoYaw: this.torsoYaw,
+    };
   }
 
   // ------------------------------------------------------------------ simulation
@@ -460,6 +479,11 @@ export class Wearer {
     this.pitchVel = clamp(this.pitchVel, -maxRate, maxRate);
     this.yaw += this.yawVel * dt;
     this.pitch += this.pitchVel * dt;
+
+    // Torso: a slow critically damped spring toward the gaze heading.
+    const wt = 3;
+    this.torsoYawVel += (wt * wt * (this.yaw - this.torsoYaw) - 2 * wt * this.torsoYawVel) * dt;
+    this.torsoYaw += this.torsoYawVel * dt;
   }
 
   private runGaze(dt: number): void {

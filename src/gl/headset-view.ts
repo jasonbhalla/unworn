@@ -9,7 +9,7 @@
  * can therefore run much faster than real time when nothing is watching.
  */
 
-import { m3, m4, pose } from '../math/index.js';
+import { m3, m4, pose, quat } from '../math/index.js';
 import type { FovTangents } from '../display/profile.js';
 import {
   relativeRotation,
@@ -419,10 +419,22 @@ export class HeadsetView {
   drawOutside(viewport: Viewport): void {
     const h = this.headset;
     const eye = this.eyes[0].geometry;
+    const stance = h.wearer.stance;
     const texture = this.outside.render(
       {
         timeNs: h.nowNs,
         worldFromHead: h.wearer.kinematics.worldFromHead,
+        torso: { x: stance.x, z: stance.z, yaw: stance.torsoYaw, eyeHeight: stance.eyeHeight },
+        hands: (['left', 'right'] as const).map((name) => {
+          const state = h.hands.state(name);
+          return {
+            name,
+            worldFromGrip: state.worldFromGrip,
+            worldFromRay: state.worldFromRay,
+            // A ray is worth drawing when the controller is held up, not hanging by the side.
+            ray: quat.rotate(state.worldFromRay.q, [0, 0, -1])[1] > -0.7,
+          };
+        }),
         headFromEye: eye.headFromEye,
         fov: eye.lensFov,
         contentTime: h.nowNs / 1e9,

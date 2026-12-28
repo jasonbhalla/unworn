@@ -39,6 +39,7 @@ import {
 } from '../display/profile.js';
 import { GREEN, lensDistort } from '../display/lens.js';
 import { NS_PER_MS, NS_PER_S, Scheduler, periodNs } from '../sim/clock.js';
+import { Hands, type HandsConfig } from '../sim/hands.js';
 import { Wearer, type WearerConfig } from '../sim/wearer.js';
 import type { World } from '../sim/world.js';
 import { GroundTruthTracker, type HeadTracker } from './tracker.js';
@@ -76,6 +77,8 @@ export interface HeadsetOptions {
   seed?: number;
   /** Settings for the simulated wearer, such as how restless they are. */
   wearer?: Partial<WearerConfig>;
+  /** Settings for the wearer's hands. */
+  hands?: Partial<HandsConfig>;
   /**
    * The point, in world coordinates, whose registration is measured: where a
    * piece of virtual content is pinned. Defaults to 20 cm above the world's
@@ -202,6 +205,8 @@ export function relativeRotation(
 export class Headset {
   readonly scheduler = new Scheduler();
   readonly wearer: Wearer;
+  /** The wearer's hands and the controllers in them: the truth, as `wearer` is for the head. */
+  readonly hands: Hands;
   readonly world: World;
   readonly profile: DeviceProfile;
   readonly eyes: readonly EyeGeometry[];
@@ -251,6 +256,7 @@ export class Headset {
       seed: options.seed ?? 1,
       ...options.wearer,
     });
+    this.hands = new Hands(this.wearer, { seed: options.seed ?? 1, ...options.hands });
     this.tracker = new GroundTruthTracker(this.wearer);
     const table = options.world.anchors.tableTop ?? [0, 1, 0];
     this.probe = options.probe ?? v3.vec3(table[0], table[1] + 0.2, table[2]);
@@ -268,7 +274,15 @@ export class Headset {
     // Order of events that fall on the same instant: the world moves first,
     // then sensors, then the compositor, then the display, then the app.
     const s = this.scheduler;
-    s.every('wearer', NS_PER_MS, (t) => this.wearer.advanceTo(t), { priority: 0 });
+    s.every(
+      'wearer',
+      NS_PER_MS,
+      (t) => {
+        this.wearer.advanceTo(t);
+        this.hands.advanceTo(t);
+      },
+      { priority: 0 },
+    );
     if (profile.seeThrough === 'passthrough') {
       s.every('video', periodNs(profile.passthrough.rateHz), (t) => this.captureVideo(t), {
         priority: 10,
