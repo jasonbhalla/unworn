@@ -92,8 +92,14 @@ class Slots<Frame extends object> {
     throw new Error('No free image buffer');
   }
 
-  clear(): void {
-    this.map = new WeakMap();
+  /** Forget which buffer holds which frame, except for the frames in `keep`. */
+  clear(keep: (Frame | null | undefined)[] = []): void {
+    const map = new WeakMap<Frame, number>();
+    for (const frame of keep) {
+      const slot = frame ? this.map.get(frame) : undefined;
+      if (frame && slot !== undefined) map.set(frame, slot);
+    }
+    this.map = map;
   }
 }
 
@@ -182,7 +188,11 @@ export class HeadsetView {
     if (value === this.bothEyes) return;
     this.bothEyes = value;
     // Images drawn so far exist for one eye only: draw them again when next looked at.
-    this.appSlots.clear();
+    // A real application's pictures were kept for both eyes, and cannot be drawn again.
+    const h = this.headset;
+    this.appSlots.clear(
+      [h.latestApp, h.frontPanel?.app, h.backPanel?.app].filter((frame) => frame?.external),
+    );
     this.videoSlots.clear();
     this.panelSlots.clear();
   }
@@ -528,7 +538,8 @@ export class HeadsetView {
         }),
         headFromEye: eye.headFromEye,
         fov: eye.lensFov,
-        contentTime: h.nowNs / 1e9,
+        // The built-in content, unless a real application is drawing its own.
+        contentTime: h.app ? undefined : h.nowNs / 1e9,
         // With a real tracker: where it believes the head is, and the points it follows.
         estimatedWorldFromHead:
           !h.tracker.standIn && h.tracker.tracking !== false

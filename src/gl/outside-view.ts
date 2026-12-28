@@ -60,8 +60,12 @@ export interface OutsideScene {
   /** The left eye's pose in the head, and what it sees through the lens. */
   headFromEye: Pose;
   fov: FovTangents;
-  /** Time for the virtual content's animation, s. */
-  contentTime: number;
+  /**
+   * Time for the animation of the built-in virtual content, s. Left out, that
+   * content is not drawn: a real application is running, and what it draws
+   * exists only in the pictures it hands over.
+   */
+  contentTime?: number;
 }
 
 const TRAIL_STEP_NS = 40_000_000;
@@ -205,7 +209,9 @@ export class OutsideView {
     gl.clearDepth(1);
     gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
     this.worldRenderer.render(view, projection, { props });
-    this.holograms.render(view, projection, eye, scene.contentTime);
+    if (scene.contentTime !== undefined) {
+      this.holograms.render(view, projection, eye, scene.contentTime);
+    }
 
     // What the headset shows of the world: the edges of the left eye's field of view.
     const lines = this.lines.clear();

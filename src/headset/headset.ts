@@ -40,7 +40,7 @@ import {
 import { GREEN, lensDistort } from '../display/lens.js';
 import { NS_PER_MS, NS_PER_S, Scheduler, periodNs } from '../sim/clock.js';
 import { DepthCamera, type DepthImage } from '../sim/depth-camera.js';
-import { WorldRaycaster } from '../sim/raycast.js';
+import { WorldRaycaster, type RayHit } from '../sim/raycast.js';
 import { Hands, type HandsConfig } from '../sim/hands.js';
 import { Wearer, type WearerConfig } from '../sim/wearer.js';
 import type { World } from '../sim/world.js';
@@ -141,6 +141,12 @@ export interface RegistrationStats {
    * really is at that moment, arcminutes (mean). Zero for see-through optics.
    */
   worldLagArcmin: number;
+  /**
+   * How many of the frames of that second could be measured: the eye, and with
+   * passthrough the camera, had a point of the room to see. The figures above
+   * are over those frames; with none, they are all zero and mean nothing.
+   */
+  samples: number;
 }
 
 export interface TimingStats {
@@ -233,6 +239,14 @@ export interface PanelFrame {
 
 const HISTORY = 128;
 
+/** How far the measurement looks for a surface in the middle of the view, metres. */
+const MEASURE_RANGE = 50;
+/**
+ * A surface this close to a point, metres, is the one the point lies on and does not
+ * hide it.
+ */
+const SURFACE_SLACK = 5e-3;
+
 /**
  * The distance the compositor gives to a part of the video that has no depth
  * reading, metres: so far that only the head's turning matters.
@@ -257,7 +271,11 @@ export class Headset {
   readonly profile: DeviceProfile;
   readonly eyes: readonly EyeGeometry[];
   readonly switches: StageSwitches = { ...defaultSwitches };
-  /** The point whose registration is measured, in world coordinates. */
+  /**
+   * The point whose registration is measured, in world coordinates. While the
+   * eye cannot see it, the point of the room in the middle of the view is
+   * measured in its place: see `registrationPoint`.
+   */
   readonly probe: Vec3;
 
   /** What answers "where is the head?" for the app and the compositor. */
@@ -290,6 +308,10 @@ export class Headset {
   private videoCounter = 0;
   /** The simulated depth sensor of the see-through cameras, if the device has one. */
   private readonly depthCamera: DepthCamera | null;
+  /** The room, for the measurement's lines of sight. */
+  private readonly raycaster: WorldRaycaster;
+  private readonly hit: RayHit = { distance: 0, triangle: 0 };
+  private measuredPoint: Vec3 | null = null;
   private front: PanelFrame | null = null;
   private back: PanelFrame | null = null;
   private lastShownAppId = -1;
@@ -353,9 +375,10 @@ export class Headset {
         panelExtent: panelExtent(profile, name),
       };
     });
+    this.raycaster = new WorldRaycaster(options.world.mesh);
     this.depthCamera =
       passthrough && profile.passthrough.depth
-        ? new DepthCamera(new WorldRaycaster(options.world.mesh), profile.passthrough.depth)
+        ? new DepthCamera(this.raycaster, profile.passthrough.depth)
         : null;
 
     this.refreshNs = periodNs(profile.display.refreshHz);
@@ -601,8 +624,17 @@ export class Headset {
     if (!panel.app) return;
     const midNs = Math.round((panel.litStartNs + panel.litEndNs) / 2);
     const trueHead = this.wearer.poseAt(midNs);
-    const probe = this.probe;
     const eyeOffset = this.eyes[0].headFromEye;
+    // The eye, as it truly is when the light reaches it.
+    const trueEye = pose.compose(trueHead, eyeOffset);
+    let measured = this.pointInView(trueEye);
+    if (measured && panel.video) {
+      // A point the camera could not see has no place in the video to be compared with.
+      const camera = pose.compose(panel.video.truePose, this.eyes[0].headFromCamera);
+      if (!this.raycaster.visible(camera.p, measured, SURFACE_SLACK)) measured = null;
+    }
+    this.measuredPoint = measured;
+    const probe = measured ?? this.probe;
     const lens = this.profile.display.lens;
 
     // Through the lens: a direction the compositor aimed at becomes the direction the eye sees.
@@ -637,10 +669,10 @@ export class Headset {
     const hologram = shown(inApp, panel.app.renderPose.q, panel.reprojection);
 
     // The real point, as it truly is when the light reaches the eye.
-    const trueEye = pose.compose(trueHead, eyeOffset);
     const toProbe = pose.inverseTransformPoint(trueEye, probe);
     const distance = v3.length(toProbe);
     const reality = v3.normalize(toProbe);
+    const inView = measured !== null;
 
     // What the hologram should line up with: the real point seen directly, or
     // the real point as the passthrough video shows it.
@@ -677,9 +709,9 @@ export class Headset {
 
     const i = this.statCount % HISTORY;
     const arcmin = (180 * 60) / Math.PI;
-    this.regSamples[i] = error * arcmin;
-    this.regMm[i] = error * distance * 1000;
-    this.lagSamples[i] = lag * arcmin;
+    this.regSamples[i] = inView ? error * arcmin : NaN;
+    this.regMm[i] = inView ? error * distance * 1000 : NaN;
+    this.lagSamples[i] = inView ? lag * arcmin : NaN;
     this.ageSamples[i] = (midNs - panel.app.beginNs) / NS_PER_MS;
     this.videoAgeSamples[i] = videoAge;
     this.repeatSamples[i] = panel.app.id === this.lastShownAppId ? 1 : 0;
@@ -687,16 +719,57 @@ export class Headset {
     this.statCount++;
   }
 
+  /**
+   * The point to measure registration at, for an eye at `eye`: the probe if the
+   * eye can see it through the lens, and otherwise the point of the room in
+   * the middle of the eye's view. Null if there is neither.
+   */
+  private pointInView(eye: Pose): Vec3 | null {
+    const fov = this.eyes[0].lensFov;
+    const p = pose.inverseTransformPoint(eye, this.probe);
+    const through =
+      p[2] < 0 &&
+      p[0] > fov.left * p[2] &&
+      p[0] < -fov.right * p[2] &&
+      p[1] > fov.down * p[2] &&
+      p[1] < -fov.up * p[2];
+    if (through && this.raycaster.visible(eye.p, this.probe, SURFACE_SLACK)) return this.probe;
+    const forward = quat.rotate(eye.q, [0, 0, -1]);
+    if (!this.raycaster.cast(eye.p, forward, MEASURE_RANGE, this.hit)) return null;
+    return v3.vec3(
+      eye.p[0] + forward[0] * this.hit.distance,
+      eye.p[1] + forward[1] * this.hit.distance,
+      eye.p[2] + forward[2] * this.hit.distance,
+    );
+  }
+
+  /**
+   * The point of the room at which registration was measured in the newest
+   * frame, in world coordinates: `probe` while the eye can see it, and
+   * otherwise the point in the middle of the view. Null if nothing could be
+   * measured.
+   */
+  get registrationPoint(): Vec3 | null {
+    return this.measuredPoint;
+  }
+
   private window(): number {
     return Math.min(this.statCount, HISTORY, Math.round(this.profile.display.refreshHz));
   }
 
+  /** The mean of the window's samples, leaving out those that are not numbers. */
   private mean(samples: Float64Array): number {
     const n = this.window();
-    if (n === 0) return 0;
-    let s = 0;
-    for (let k = 1; k <= n; k++) s += samples[(this.statCount - k + HISTORY * 2) % HISTORY];
-    return s / n;
+    let s = 0,
+      count = 0;
+    for (let k = 1; k <= n; k++) {
+      const value = samples[(this.statCount - k + HISTORY * 2) % HISTORY];
+      if (value === value) {
+        s += value;
+        count++;
+      }
+    }
+    return count ? s / count : 0;
   }
 
   /**
@@ -721,16 +794,23 @@ export class Headset {
   /** How well virtual content has stayed in place over about the last second. */
   get registration(): RegistrationStats {
     const n = this.window();
-    let peak = 0;
+    let peak = 0,
+      samples = 0;
     for (let k = 1; k <= n; k++) {
-      peak = Math.max(peak, this.regSamples[(this.statCount - k + HISTORY * 2) % HISTORY]);
+      const value = this.regSamples[(this.statCount - k + HISTORY * 2) % HISTORY];
+      if (value === value) {
+        peak = Math.max(peak, value);
+        samples++;
+      }
     }
+    const latest = n ? this.regSamples[(this.statCount - 1) % HISTORY] : 0;
     return {
-      arcmin: n ? this.regSamples[(this.statCount - 1) % HISTORY] : 0,
+      arcmin: latest === latest ? latest : 0,
       meanArcmin: this.mean(this.regSamples),
       peakArcmin: peak,
       meanMm: this.mean(this.regMm),
       worldLagArcmin: this.mean(this.lagSamples),
+      samples,
     };
   }
 

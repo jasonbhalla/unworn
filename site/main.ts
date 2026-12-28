@@ -380,12 +380,18 @@ function updateMeters(now: number): void {
       : 'starting';
   }
   $('meter-registration').dataset.level = lv;
-  $('reg-value').textContent = angle(reg.meanArcmin);
-  $('reg-mm').textContent =
-    reg.meanMm < 0.95
-      ? `${reg.meanMm.toFixed(1)} mm at the object`
-      : `${reg.meanMm.toFixed(0)} mm at the object`;
-  $('lag-value').textContent = angle(reg.worldLagArcmin);
+  // Measured at the object on the table while the wearer can see it, and otherwise at the
+  // point of the room in the middle of their view.
+  const seen = reg.samples > 0;
+  const where =
+    headset.registrationPoint === headset.probe ? 'the object' : 'the middle of the view';
+  $('reg-value').textContent = seen ? angle(reg.meanArcmin) : '–';
+  $('reg-mm').textContent = !seen
+    ? 'nothing in view to measure'
+    : reg.meanMm < 0.95
+      ? `${reg.meanMm.toFixed(1)} mm at ${where}`
+      : `${reg.meanMm.toFixed(0)} mm at ${where}`;
+  $('lag-value').textContent = seen ? angle(reg.worldLagArcmin) : '–';
   const repeated = Math.round(timing.repeatedFraction * 100);
   $('fps-value').textContent =
     repeated > 0

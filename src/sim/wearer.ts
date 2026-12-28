@@ -328,6 +328,27 @@ export class Wearer {
     );
   }
 
+  /**
+   * True when no scripted action is running or queued and the body has come to
+   * rest where it was sent: the head follows its orders with a little lag, so
+   * this is later than the end of `busy`. Involuntary sway does not count.
+   */
+  get settled(): boolean {
+    if (this.busy) return false;
+    const angle = 0.05 * (Math.PI / 180);
+    const rate = 0.5 * (Math.PI / 180);
+    return (
+      Math.abs(this.yaw - this.yawTarget) < angle &&
+      Math.abs(this.pitch - this.pitchTarget) < angle &&
+      Math.abs(this.yawVel) < rate &&
+      Math.abs(this.pitchVel) < rate &&
+      Math.abs(this.height - this.heightTarget) < 5e-4 &&
+      Math.abs(this.heightVel) < 2e-3 &&
+      // Standing, unless walking by a live command (a person holding a key).
+      (this.walkForward !== 0 || this.walkRight !== 0 || Math.hypot(this.vx, this.vz) < 5e-3)
+    );
+  }
+
   // ---------------------------------------------------------------------- output
 
   /** The true state of the head at the current step. */

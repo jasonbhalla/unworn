@@ -108,6 +108,16 @@ export class HeadsetRuntime implements XRRuntime, AppClient {
     return this.mode;
   }
 
+  /**
+   * Where the page's `local` reference space truly is in the room, or null
+   * without a session or before the tracker has given the origin a place. For
+   * telling the simulated wearer about a point that the page knows.
+   */
+  get worldFromOrigin(): Pose | null {
+    if (!this.mode || this.originPending) return null;
+    return pose.inverse(this.originFromWorld());
+  }
+
   // ------------------------------------------------------------------ the device
 
   supportsMode(mode: XRImmersiveSessionMode): boolean {

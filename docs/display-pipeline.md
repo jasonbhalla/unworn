@@ -193,7 +193,14 @@ demo's virtual globe:
    room's lag.
 
 The angle between the shown direction and the reference is the registration error, reported in
-arcminutes and as millimetres at the object's distance. The same bookkeeping gives the ages of the
+arcminutes and as millimetres at the object's distance.
+
+An error exists only for a point that can be seen. While the probe is outside the lens's field of
+view or hidden behind something (the wearer has turned away, or wears glasses with a narrow view),
+the point of the room in the middle of the eye's view is measured in its place, found with a ray
+from the eye; `headset.registrationPoint` is the point used in the newest frame. With passthrough,
+a frame in which the camera could not see the point when it took the video is left out, since the
+video then has nothing to compare with. The same bookkeeping gives the ages of the
 app frame, the video frame and the final pose when their light reaches the eye, the app's frame
 rate, and how many refreshes showed a repeated app frame.
 
