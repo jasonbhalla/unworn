@@ -42,6 +42,7 @@ import { NS_PER_MS, NS_PER_S, Scheduler, periodNs } from '../sim/clock.js';
 import { Hands, type HandsConfig } from '../sim/hands.js';
 import { Wearer, type WearerConfig } from '../sim/wearer.js';
 import type { World } from '../sim/world.js';
+import { RelativeTruthControllerTracker, type ControllerTracker } from './controllers.js';
 import { GroundTruthTracker, type HeadTracker } from './tracker.js';
 
 export type EyeName = 'left' | 'right';
@@ -216,6 +217,14 @@ export class Headset {
 
   /** What answers "where is the head?" for the app and the compositor. */
   tracker: HeadTracker;
+  /** What answers "where are the controllers, and what is pressed?" for the app. */
+  controllerTracker: ControllerTracker;
+  /**
+   * Whether the compositor shows the see-through cameras' video (on a device
+   * that has them). An app that covers the whole view, such as a
+   * virtual-reality session, turns it off.
+   */
+  showPassthrough = true;
   /** Simulated time the app takes to render one frame, ms. */
   appRenderMs = 5;
   /** A real application to draw the frames, or null for the built-in content. */
@@ -258,6 +267,11 @@ export class Headset {
     });
     this.hands = new Hands(this.wearer, { seed: options.seed ?? 1, ...options.hands });
     this.tracker = new GroundTruthTracker(this.wearer);
+    this.controllerTracker = new RelativeTruthControllerTracker(
+      this.wearer,
+      this.hands,
+      () => this.tracker,
+    );
     const table = options.world.anchors.tableTop ?? [0, 1, 0];
     this.probe = options.probe ?? v3.vec3(table[0], table[1] + 0.2, table[2]);
 
@@ -396,7 +410,8 @@ export class Headset {
     const photonNs = this.photonTimeNs(refreshStart);
     const displayPose = this.poseForDisplay(nowNs, photonNs);
     const app = this.newestApp;
-    const video = profile.seeThrough === 'passthrough' ? this.newestVideo(nowNs) : null;
+    const video =
+      profile.seeThrough === 'passthrough' && this.showPassthrough ? this.newestVideo(nowNs) : null;
     const sw = this.switches;
 
     const appRotation = m3.identity();

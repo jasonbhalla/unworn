@@ -28,6 +28,8 @@ export interface HeadTracker {
   poseAt(tNs: number, extrapolate: boolean, out?: Pose): Pose;
   /** Where the tracker's `local` frame sits in the world: used only to place demo content. */
   readonly worldFromLocal: Pose;
+  /** The height of the floor in the `local` frame (its y), as far as the tracker knows. */
+  readonly floorY: number;
 }
 
 /** A tracker that reads the true head pose from the simulator. Not a real tracker. */
@@ -35,6 +37,7 @@ export class GroundTruthTracker implements HeadTracker {
   readonly name = 'ground truth (stand-in)';
   readonly standIn = true;
   readonly worldFromLocal = pose.identity();
+  readonly floorY = 0;
   private readonly scratch = v3.vec3();
 
   constructor(private readonly wearer: Wearer) {}

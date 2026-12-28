@@ -206,6 +206,33 @@ describe('hands', () => {
     expect(v3.distance(mid.p, expected.p)).toBeLessThan(1e-12);
   });
 
+  it('follows a target that is moved while it points, without jumping', () => {
+    const { hands, run } = setup();
+    const a = [0, 1.2, -2],
+      b = [1.5, 1.6, -2];
+    hands.aimAt('right', a);
+    run(1300);
+    expect(missDistance(hands.state('right').worldFromRay, a)).toBeLessThan(1e-9);
+    hands.aimAt('right', b);
+    let last = quat.clone(hands.state('right').worldFromRay.q);
+    const rates: number[] = [];
+    for (let i = 0; i < 600; i++) {
+      run(1);
+      const q = hands.state('right').worldFromRay.q;
+      rates.push(quat.angleBetween(last, q) / 1e-3);
+      last = quat.clone(q);
+    }
+    // About 50 degrees in a fifth of a second: a quick turn of the wrist (a critically
+    // damped spring peaks at angle × rate / e, here about 8 rad/s) that starts from rest
+    // and builds up, not a jump.
+    expect(Math.max(...rates)).toBeLessThan(10);
+    expect(Math.max(...rates)).toBeGreaterThan(2);
+    expect(rates[0]).toBeLessThan(0.1 * Math.max(...rates));
+    expect(rates[9]).toBeGreaterThan(5 * rates[0]);
+    expect(rates.at(-1)).toBeLessThan(1e-3);
+    expect(missDistance(hands.state('right').worldFromRay, b)).toBeLessThan(1e-3);
+  });
+
   it('bends the elbow so that both parts of the arm keep their length', () => {
     const shoulder = [0.2, 1.42, 0.09];
     const pole = [0.5, -1, 0.35];

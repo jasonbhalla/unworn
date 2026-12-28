@@ -99,11 +99,13 @@ const STEP_S = 1e-3;
 const HISTORY = 128;
 /** Seconds for a control to travel its whole range. */
 const BUTTON_TRAVEL_S = 0.05;
+/** Natural frequency of the spring with which a hand follows a target moved while it points, rad/s. */
+const FOLLOW_RATE = 25;
 
 type Aim =
   | { kind: 'rest' }
   | { kind: 'ready' }
-  | { kind: 'point'; target: Vec3Like }
+  | { kind: 'point'; target: Vec3Like; follow: Vec3Like | null; velocity: [number, number, number] }
   | { kind: 'reach'; target: Vec3Like };
 
 interface Sine {
@@ -202,6 +204,17 @@ class Hand {
     this.hold = 0;
   }
 
+  /** Point at `target` from now on. A hand that already points follows it there smoothly. */
+  aimAt(target: Vec3Like): void {
+    if (this.aim.kind === 'point') this.aim.follow = v3.clone(target);
+    else {
+      this.startMove(
+        { kind: 'point', target: v3.clone(target), follow: null, velocity: [0, 0, 0] },
+        undefined,
+      );
+    }
+  }
+
   get busy(): boolean {
     return this.queue.length > 0 || this.hold > 0 || this.moveElapsed < this.moveSeconds;
   }
@@ -267,7 +280,10 @@ class Hand {
       case 'ready':
         return this.startMove({ kind: 'ready' }, action.seconds);
       case 'pointAt':
-        return this.startMove({ kind: 'point', target: v3.clone(action.target) }, action.seconds);
+        return this.startMove(
+          { kind: 'point', target: v3.clone(action.target), follow: null, velocity: [0, 0, 0] },
+          action.seconds,
+        );
       case 'reachTo':
         return this.startMove({ kind: 'reach', target: v3.clone(action.target) }, action.seconds);
       case 'press':
@@ -305,6 +321,17 @@ class Hand {
     while (this.hold <= 0 && this.queue.length > 0) this.begin(this.queue.shift()!);
     this.hold = Math.max(0, this.hold - STEP_S);
 
+    // A target moved by hand (the pointer of someone driving the wearer) is followed through a
+    // critically damped spring, so the hand turns toward it without a jump in speed.
+    if (this.aim.kind === 'point' && this.aim.follow) {
+      const { follow, velocity } = this.aim;
+      const target = this.aim.target as number[];
+      const w = FOLLOW_RATE;
+      for (let i = 0; i < 3; i++) {
+        velocity[i] += (w * w * (follow[i] - target[i]) - 2 * w * velocity[i]) * STEP_S;
+        target[i] += velocity[i] * STEP_S;
+      }
+    }
     const goal = this.goal();
     if (this.moveElapsed < this.moveSeconds) {
       this.moveElapsed = Math.min(this.moveSeconds, this.moveElapsed + STEP_S);
@@ -415,6 +442,15 @@ export class Hands {
   /** Queue actions for one hand. Each hand runs its own queue, one action after another. */
   enqueue(hand: Handedness, ...actions: HandAction[]): void {
     this.hand(hand).enqueue(actions);
+  }
+
+  /**
+   * Point a controller at a point in the world, starting now, without waiting
+   * for queued actions. Call it as often as the point moves (for example with
+   * every movement of a mouse): a hand that is already pointing follows smoothly.
+   */
+  aimAt(hand: Handedness, target: Vec3Like): void {
+    this.hand(hand).aimAt(target);
   }
 
   /** Drop queued actions (of one hand, or both). Motion under way finishes; held controls stay held. */

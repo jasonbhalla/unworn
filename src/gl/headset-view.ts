@@ -343,6 +343,34 @@ export class HeadsetView {
   }
 
   /**
+   * The line of sight through a point of the wearer's view, in the world: for a
+   * pixel of a viewport that `drawEyeView` drew into (canvas pixels, origin at
+   * the bottom left), where the eye truly is and the direction it looks along.
+   * This is the simulator's truth, for letting a person point at what they see.
+   */
+  viewRay(
+    eyeName: EyeName,
+    viewport: Rect,
+    x: number,
+    y: number,
+  ): { origin: [number, number, number]; direction: [number, number, number] } {
+    const eye = this.eye(eyeName);
+    const fov = this.viewFov(eye, viewport.width / viewport.height);
+    const u = (x - viewport.x) / viewport.width,
+      v = (y - viewport.y) / viewport.height;
+    const tx = -fov.left + u * (fov.left + fov.right),
+      ty = -fov.down + v * (fov.up + fov.down);
+    const n = Math.hypot(tx, ty, 1);
+    const worldFromEye = pose.compose(
+      this.headset.wearer.kinematics.worldFromHead,
+      eye.geometry.headFromEye,
+    );
+    const d = quat.rotate(worldFromEye.q, [tx / n, ty / n, -1 / n]);
+    const p = worldFromEye.p;
+    return { origin: [p[0], p[1], p[2]], direction: [d[0], d[1], d[2]] };
+  }
+
+  /**
    * Draw what the wearer sees right now through one eye into a viewport of the
    * default framebuffer: the lit panel through the lens (and, for see-through
    * optics, the world behind it), as seen by an eye that stays fixed on the
