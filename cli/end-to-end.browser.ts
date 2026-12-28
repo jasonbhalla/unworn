@@ -1,0 +1,380 @@
+/**
+ * End to end, in a real browser: a plain WebXR page with nothing of Unworn in
+ * it is opened on the simulated headset, driven, and looked at.
+ *
+ * Needs Chrome, Chromium or Edge, and the built files (`npm run test:browser`
+ * builds them first).
+ */
+
+import { execFile, spawn } from 'node:child_process';
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { createServer, type Server } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { createInterface } from 'node:readline';
+import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { HeadsetPage } from './page.js';
+import { decodePng, isBlue, isGreen, isRed, share } from './testing/png.js';
+
+const here = (path: string) => fileURLToPath(new URL(path, import.meta.url));
+const bundle = readFileSync(here('../dist/unworn.js'), 'utf8');
+const cli = here('../dist/cli.mjs');
+const fixture = readFileSync(here('./testing/app.html'));
+
+let server: Server;
+let url: string;
+
+beforeAll(async () => {
+  server = createServer((request, response) => {
+    if (request.url === '/' || request.url === '/app.html') {
+      response.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+      response.end(fixture);
+    } else {
+      response.writeHead(404).end();
+    }
+  });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/`;
+});
+
+afterAll(() => {
+  server.close();
+});
+
+const open = (options: Partial<Parameters<typeof HeadsetPage.open>[0]> = {}) =>
+  HeadsetPage.open({ url, bundle, ...options });
+
+describe('a WebXR page on the simulated headset', () => {
+  let page: HeadsetPage;
+  beforeAll(async () => {
+    page = await open({ device: 'virtual-reality' });
+  });
+  afterAll(() => page.close());
+
+  it('has WebXR, before any session', async () => {
+    expect(await page.evaluate('navigator.xr.isSessionSupported("immersive-vr")')).toBe(true);
+    expect(await page.evaluate('navigator.xr.isSessionSupported("immersive-ar")')).toBe(false);
+    expect(await page.presenting()).toBe(false);
+  });
+
+  it("starts the session by clicking the page's own button", async () => {
+    const session = await page.enterXR();
+    expect(session).toEqual({ mode: 'immersive-vr', clicked: 'Enter VR' });
+    expect(await page.evaluate('app.mode')).toBe('immersive-vr');
+    expect(await page.evaluate('app.frames')).toBeGreaterThan(3);
+  });
+
+  it("gives the page the head where the wearer stands, in the page's own space", async () => {
+    const status = (await page.command('status')) as Record<string, any>;
+    expect(status.session.mode).toBe('immersive-vr');
+    expect(status.session.referenceSpace).toBe('local-floor');
+    expect(status.head.space).toBe('local-floor');
+    const head = (await page.evaluate('app.head')) as number[];
+    // What the app was told and what the simulator says agree, at eye height above the floor.
+    for (let i = 0; i < 3; i++) expect(head[i]).toBeCloseTo(status.head.position[i], 2);
+    expect(head[1]).toBeGreaterThan(1.5);
+    expect(head[1]).toBeLessThan(1.7);
+  });
+
+  it('shows the app what is in front of the wearer, and what is beside them after a turn', async () => {
+    const ahead = decodePng((await page.screenshot({ view: 'app' })).data);
+    expect(share(ahead, isRed)).toBeGreaterThan(0.01);
+    expect(share(ahead, isGreen)).toBe(0);
+
+    const turned = (await page.command('look', { yaw: 90 })) as { head: { yaw: number } };
+    expect(turned.head.yaw).toBeCloseTo(90, 0);
+    const left = decodePng((await page.screenshot({ view: 'app' })).data);
+    expect(share(left, isGreen)).toBeGreaterThan(0.01);
+    expect(share(left, isRed)).toBe(0);
+
+    // Through the lens the wearer sees the same cube.
+    const worn = decodePng((await page.screenshot({ view: 'wearer', width: 480 })).data);
+    expect(worn.width).toBe(480);
+    expect(share(worn, isGreen)).toBeGreaterThan(0.01);
+    expect(share(worn, isBlue)).toBe(0);
+
+    await page.command('look', { yaw: -90 });
+  });
+
+  it('points a controller where it is told and clicks: the page gets a select', async () => {
+    // The red cube, in the page's own coordinates.
+    const target = [0, 1.6, -1.5];
+    await page.command('click', { hand: 'left', target });
+    const selects = (await page.evaluate('app.selects')) as {
+      hand: string;
+      origin: number[];
+      direction: number[];
+    }[];
+    expect(selects).toHaveLength(1);
+    expect(selects[0].hand).toBe('left');
+    const to = target.map((v, i) => v - selects[0].origin[i]);
+    const length = Math.hypot(...to);
+    const cos = to.reduce((sum, v, i) => sum + (v / length) * selects[0].direction[i], 0);
+    expect((Math.acos(Math.min(1, cos)) * 180) / Math.PI).toBeLessThan(1.5);
+
+    await page.command('click', { button: 'squeeze' });
+    expect(await page.evaluate('app.squeezes')).toBe(1);
+    expect(await page.evaluate('app.selects.length')).toBe(1);
+  });
+
+  it('walks the wearer, and the app sees the head move', async () => {
+    const before = (await page.evaluate('app.head')) as number[];
+    const result = (await page.command('walk', { right: 0.4 })) as { blocked: boolean };
+    expect(result.blocked).toBe(false);
+    const after = (await page.evaluate('app.head')) as number[];
+    expect(after[0] - before[0]).toBeCloseTo(0.4, 1);
+    expect(after[2] - before[2]).toBeCloseTo(0, 1);
+  });
+
+  it("moves time only when told to, and the page's clock with it", async () => {
+    const frames = await page.evaluate('app.frames');
+    const time = await page.evaluate('performance.now()');
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    expect(await page.evaluate('app.frames')).toBe(frames);
+    expect(await page.evaluate('performance.now()')).toBe(time);
+
+    await page.command('wait', { ms: 1000 });
+    // A second at 90 Hz.
+    expect(await page.evaluate('app.frames')).toBe((frames as number) + 90);
+    expect(await page.evaluate('performance.now()')).toBeCloseTo((time as number) + 1000, 6);
+    // In a frame, the page's clock is a little after the time the frame was given.
+    const clock = (await page.evaluate('app.clock')) as [number, number][];
+    for (const [frameTime, now] of clock) {
+      expect(now - frameTime).toBeGreaterThanOrEqual(0);
+      expect(now - frameTime).toBeLessThan(12);
+    }
+  });
+
+  it('draws the room from outside and the browser window', async () => {
+    const outside = decodePng((await page.screenshot({ view: 'outside', width: 640 })).data);
+    expect([outside.width, outside.height]).toEqual([640, 400]);
+    // A picture of a room has many colours.
+    const colours = new Set<number>();
+    for (let i = 0; i < outside.data.length; i += 4 * 97) {
+      colours.add((outside.data[i] << 16) | (outside.data[i + 1] << 8) | outside.data[i + 2]);
+    }
+    expect(colours.size).toBeGreaterThan(50);
+
+    const window = await page.screenshot({ view: 'page', format: 'jpeg' });
+    expect(window.mimeType).toBe('image/jpeg');
+    expect(window.data.subarray(0, 2)).toEqual(Buffer.from([0xff, 0xd8]));
+  });
+
+  it('passes on what the page reports', async () => {
+    page.newErrors();
+    await page.evaluate(
+      'console.error("the app says no"), setTimeout(() => { throw new Error("late") }, 0), 1',
+    );
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    const errors = page.newErrors();
+    expect(errors[0]).toBe('the app says no');
+    expect(errors[1]).toContain('late');
+    expect(page.newErrors()).toEqual([]);
+    expect(page.logs({ errorsOnly: true }).length).toBeGreaterThanOrEqual(2);
+  });
+
+  it('says what is wrong with a command, and changes nothing', async () => {
+    const before = await page.command('status');
+    await expect(page.command('look', { yaw: 'left' })).rejects.toThrow(
+      'look: yaw must be a number, but is a string.',
+    );
+    await expect(page.command('teleport', {})).rejects.toThrow('There is no command "teleport"');
+    await expect(page.evaluate('nope.nope')).rejects.toThrow('nope is not defined');
+    expect(await page.command('status')).toEqual(before);
+  });
+
+  it("ends the session from the device's side", async () => {
+    await page.exitXR();
+    expect(await page.presenting()).toBe(false);
+    expect(await page.evaluate('app.ended')).toBe(1);
+  });
+});
+
+describe('opening pages', () => {
+  it('gives the same run twice: the same numbers and the same picture', async () => {
+    const run = async () => {
+      const page = await open({ device: 'mixed-reality', seed: 5 });
+      try {
+        await page.enterXR({ mode: 'immersive-ar' });
+        await page.command('look', { yaw: 35, pitch: -8 });
+        await page.command('walk', { forward: 0.3 });
+        await page.command('click', { target: [0, 1.6, -1.5] });
+        const status = JSON.stringify(await page.command('status'));
+        const picture = (await page.screenshot({ view: 'app' })).data;
+        return { status, picture: picture.toString('base64') };
+      } finally {
+        await page.close();
+      }
+    };
+    const [first, second] = [await run(), await run()];
+    expect(JSON.parse(first.status).session.mode).toBe('immersive-ar');
+    expect(second.status).toBe(first.status);
+    expect(second.picture).toBe(first.picture);
+  });
+
+  it('draws in software when asked, and still shows the newest frame after a long wait', async () => {
+    const page = await open({ device: 'virtual-reality', software: true });
+    try {
+      await page.enterXR();
+      await page.command('wait', { ms: 2000 });
+      await page.command('look', { yaw: 90 });
+      const left = decodePng((await page.screenshot({ view: 'app', width: 320 })).data);
+      expect(share(left, isGreen)).toBeGreaterThan(0.01);
+      const worn = decodePng((await page.screenshot({ view: 'wearer', width: 320 })).data);
+      expect(share(worn, isGreen)).toBeGreaterThan(0.01);
+    } finally {
+      await page.close();
+    }
+  });
+
+  it('finds the button by its words or a selector, and lists the buttons when it cannot', async () => {
+    const page = await open({ device: 'mixed-reality' });
+    try {
+      await expect(page.enterXR({ text: 'Launch' })).rejects.toThrow(
+        'The controls on the page are: "Enter VR", "Start AR", "About".',
+      );
+      expect(await page.enterXR({ selector: '#ar' })).toEqual({
+        mode: 'immersive-ar',
+        clicked: 'Start AR',
+      });
+    } finally {
+      await page.close();
+    }
+  });
+
+  it("runs the headset's own tracker when asked", async () => {
+    const page = await open({ device: 'mixed-reality', tracking: 'vio' });
+    try {
+      await page.enterXR({ mode: 'immersive-ar' });
+      await page.command('look', { yaw: 20 });
+      const status = (await page.command('status')) as Record<string, any>;
+      expect(status.tracking.standIn).toBe(false);
+      expect(status.tracking.tracking).toBe(true);
+      // The page is given the tracker's estimate: close to the truth, and not the truth.
+      expect(status.tracking.positionErrorMm).toBeGreaterThan(0);
+      expect(status.tracking.positionErrorMm).toBeLessThan(60);
+      expect(status.tracking.orientationErrorDeg).toBeLessThan(2);
+    } finally {
+      await page.close();
+    }
+  });
+
+  it('says when nothing answers at the address', async () => {
+    await expect(open({ url: 'http://127.0.0.1:9/' })).rejects.toThrow(
+      /Could not open .*127\.0\.0\.1:9/,
+    );
+    await expect(open({ url: 'localhost:5173' })).rejects.toThrow('is not a full address');
+  });
+});
+
+describe('the command-line tool', () => {
+  const run = promisify(execFile);
+  const session = `test-${process.pid}`;
+  const unworn = async (...words: string[]) => {
+    const { stdout } = await run(process.execPath, [cli, ...words, `--session=${session}`]);
+    return JSON.parse(stdout) as Record<string, any>;
+  };
+
+  it('keeps a page open between commands', async () => {
+    const folder = mkdtempSync(join(tmpdir(), 'unworn-test-'));
+    try {
+      const opened = await unworn('open', url, '--device', 'virtual-reality', '--enter');
+      expect(opened.session).toEqual({ mode: 'immersive-vr', clicked: 'Enter VR' });
+
+      const looked = await unworn('look', '--yaw', '-90');
+      expect(looked.head.yaw).toBeCloseTo(-90, 0);
+
+      const file = join(folder, 'view.png');
+      const shot = await unworn('screenshot', '--view', 'app', '--out', file);
+      expect(shot.file).toBe(file);
+      expect(share(decodePng(readFileSync(file)), isBlue)).toBeGreaterThan(0.01);
+
+      const value = await unworn('evaluate', 'app.mode');
+      expect(value).toEqual({ value: 'immersive-vr' });
+
+      const failed = await run(process.execPath, [
+        cli,
+        'look',
+        '--yaw',
+        'x',
+        `--session=${session}`,
+      ]).then(
+        () => null,
+        (error: { code: number; stderr: string }) => error,
+      );
+      expect(failed?.code).toBe(2);
+      expect(failed?.stderr).toContain('--yaw takes a number');
+    } finally {
+      const closed = await unworn('close');
+      expect(closed.openPages).toEqual([]);
+      rmSync(folder, { recursive: true, force: true });
+    }
+    // With the page closed, the background process has gone.
+    const after = await run(process.execPath, [cli, 'status', `--session=${session}`]).then(
+      () => null,
+      (error: { code: number; stderr: string }) => error,
+    );
+    expect(after?.stderr).toContain('No page is open');
+  });
+
+  it('serves the tools over MCP on standard input and output', async () => {
+    const child = spawn(process.execPath, [cli, 'mcp'], { stdio: ['pipe', 'pipe', 'inherit'] });
+    const lines = createInterface({ input: child.stdout });
+    const waiting = new Map<number, (answer: any) => void>();
+    lines.on('line', (line) => {
+      const answer = JSON.parse(line);
+      waiting.get(answer.id)?.(answer);
+    });
+    let id = 0;
+    const request = (method: string, params: Record<string, unknown> = {}) =>
+      new Promise<any>((resolve) => {
+        const mine = ++id;
+        waiting.set(mine, resolve);
+        const meta = {
+          'io.modelcontextprotocol/protocolVersion': '2026-07-28',
+          'io.modelcontextprotocol/clientCapabilities': {},
+        };
+        child.stdin.write(
+          JSON.stringify({ jsonrpc: '2.0', id: mine, method, params: { ...params, _meta: meta } }) +
+            '\n',
+        );
+      });
+    const tool = async (name: string, args: Record<string, unknown> = {}) => {
+      const answer = await request('tools/call', { name, arguments: args });
+      return answer.result;
+    };
+    try {
+      const discovered = await request('server/discover');
+      expect(discovered.result.capabilities).toEqual({ tools: {} });
+      const listed = await request('tools/list');
+      expect(listed.result.tools.length).toBeGreaterThan(15);
+
+      const opened = await tool('open', { url, device: 'virtual-reality', enter: true });
+      expect(opened.isError).toBe(false);
+      expect(JSON.parse(opened.content[0].text).session.mode).toBe('immersive-vr');
+
+      const clicked = await tool('click', { target: [0, 1.6, -1.5] });
+      expect(JSON.parse(clicked.content[0].text).hand.space).toBe('local-floor');
+
+      const shot = await tool('screenshot', { view: 'app', width: 320 });
+      expect(shot.content[1].type).toBe('image');
+      expect(shot.content[1].mimeType).toBe('image/png');
+      const picture = decodePng(Buffer.from(shot.content[1].data, 'base64'));
+      expect(picture.width).toBe(320);
+      expect(share(picture, isRed)).toBeGreaterThan(0.01);
+
+      const wrong = await tool('walk', { forward: 'far' });
+      expect(wrong.isError).toBe(true);
+      expect(wrong.content[0].text).toContain('forward must be a number');
+    } finally {
+      // The input ending is the signal to stop: the browser is closed and the process exits.
+      child.stdin.end();
+      const code = await new Promise((resolve) => child.once('exit', resolve));
+      expect(code).toBe(0);
+    }
+    expect(existsSync(cli)).toBe(true);
+  });
+});

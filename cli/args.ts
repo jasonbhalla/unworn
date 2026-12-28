@@ -1,0 +1,152 @@
+/**
+ * Turn command-line words into the arguments of a tool, by the tool's schema.
+ *
+ *     look --yaw 30 --pitch -10
+ *     click --target 0,1.2,-1 --hand left
+ *     open http://localhost:5173 --device glasses --enter
+ *
+ * `--some-name` is the argument `someName`. A bare word fills the next
+ * required argument. `--flag` alone is true and `--no-flag` is false.
+ * `--json '{…}'` gives all the arguments at once.
+ */
+
+import type { ObjectSchema, Schema } from '../src/control/schema.js';
+
+export class UsageError extends Error {
+  override name = 'UsageError';
+}
+
+const camel = (name: string) => name.replace(/-([a-z])/g, (_, c: string) => c.toUpperCase());
+export const kebab = (name: string) => name.replace(/[A-Z]/g, (c) => `-${c.toLowerCase()}`);
+
+function parseValue(schema: Schema, text: string, name: string): unknown {
+  switch (schema.type) {
+    case 'number':
+    case 'integer': {
+      const value = Number(text);
+      if (text.trim() === '' || !Number.isFinite(value)) {
+        throw new UsageError(`--${kebab(name)} takes a number, not "${text}".`);
+      }
+      return value;
+    }
+    case 'boolean': {
+      if (text === 'true' || text === '1' || text === 'yes') return true;
+      if (text === 'false' || text === '0' || text === 'no') return false;
+      throw new UsageError(`--${kebab(name)} is true or false, not "${text}".`);
+    }
+    case 'array': {
+      const trimmed = text.trim();
+      const parts = trimmed.startsWith('[')
+        ? (JSON.parse(trimmed) as unknown[]).map(String)
+        : trimmed.split(/[,\s]+/).filter(Boolean);
+      return parts.map((part, i) => parseValue(schema.items, part, `${name}[${i}]`));
+    }
+    case 'object':
+      return JSON.parse(text);
+    default:
+      return text;
+  }
+}
+
+/**
+ * Parse the words after a tool's name. Words the tool does not know are an
+ * error, except those in `extra` (options of the command line itself), which
+ * are returned apart.
+ */
+export function parseArguments(
+  schema: ObjectSchema,
+  words: readonly string[],
+  extra: readonly string[] = [],
+): { args: Record<string, unknown>; extra: Record<string, string> } {
+  const args: Record<string, unknown> = {};
+  const own: Record<string, string> = {};
+  const positional = [...(schema.required ?? [])];
+  const known = Object.keys(schema.properties);
+
+  for (let i = 0; i < words.length; i++) {
+    const word = words[i];
+    // A negative number is a value, not an option.
+    if (!word.startsWith('--') || /^--?\d/.test(word)) {
+      const name = positional.find((key) => args[key] === undefined);
+      if (!name) throw new UsageError(`Unexpected "${word}".`);
+      args[name] = parseValue(schema.properties[name], word, name);
+      continue;
+    }
+    const equals = word.indexOf('=');
+    const flag = camel(equals === -1 ? word.slice(2) : word.slice(2, equals));
+    const inline = equals === -1 ? undefined : word.slice(equals + 1);
+    const take = (): string => {
+      if (inline !== undefined) return inline;
+      const next = words[++i];
+      if (next === undefined) throw new UsageError(`${word} needs a value.`);
+      return next;
+    };
+
+    if (flag === 'json') {
+      let given: unknown;
+      try {
+        given = JSON.parse(take());
+      } catch {
+        throw new UsageError('--json takes a JSON object, such as \'{"yaw": 30}\'.');
+      }
+      if (typeof given !== 'object' || given === null || Array.isArray(given)) {
+        throw new UsageError('--json takes a JSON object, such as \'{"yaw": 30}\'.');
+      }
+      Object.assign(args, given);
+      continue;
+    }
+    if (extra.includes(flag)) {
+      own[flag] = take();
+      continue;
+    }
+    const property = schema.properties[flag];
+    if (property) {
+      if (property.type === 'boolean') {
+        // `--flag` alone is true; `--flag=false` and `--flag false` say otherwise.
+        const next = words[i + 1];
+        if (inline !== undefined) args[flag] = parseValue(property, inline, flag);
+        else if (next === 'true' || next === 'false') args[flag] = words[++i] === 'true';
+        else args[flag] = true;
+      } else {
+        args[flag] = parseValue(property, take(), flag);
+      }
+      continue;
+    }
+    // --no-flag for a boolean.
+    const negated = flag.startsWith('no') ? flag.charAt(2).toLowerCase() + flag.slice(3) : '';
+    if (negated && schema.properties[negated]?.type === 'boolean' && inline === undefined) {
+      args[negated] = false;
+      continue;
+    }
+    throw new UsageError(
+      `There is no option ${word.split('=')[0]} here.` +
+        (known.length ? ` The options are: ${known.map((k) => `--${kebab(k)}`).join(', ')}.` : ''),
+    );
+  }
+  return { args, extra: own };
+}
+
+function typeWords(schema: Schema): string {
+  if (schema.type === 'string' && schema.enum) return schema.enum.join('|');
+  if (schema.type === 'array')
+    return schema.maxItems ? `n${',n'.repeat(schema.maxItems - 1)}` : 'list';
+  if (schema.type === 'boolean') return '';
+  return schema.type === 'integer' ? 'number' : schema.type;
+}
+
+/** The options of a tool, one a line, for `--help`. */
+export function describeOptions(schema: ObjectSchema): string {
+  const required = new Set(schema.required ?? []);
+  const lines: string[] = [];
+  for (const [name, property] of Object.entries(schema.properties)) {
+    const type = typeWords(property);
+    const fallback =
+      'default' in property && property.default !== undefined
+        ? ` Default: ${property.default}.`
+        : '';
+    const head = `  --${kebab(name)}${type ? ` <${type}>` : ''}`;
+    const must = required.has(name) ? ' (required)' : '';
+    lines.push(`${head}${must}\n      ${property.description ?? ''}${fallback}`);
+  }
+  return lines.join('\n');
+}

@@ -1,0 +1,170 @@
+#!/usr/bin/env node
+/**
+ * The `unworn` command.
+ *
+ *     unworn open http://localhost:5173 --enter     open a page on the simulated headset
+ *     unworn look --yaw 30                          …drive the wearer
+ *     unworn screenshot --out view.png              …see the result
+ *     unworn status                                 …read it as numbers
+ *     unworn close
+ *
+ *     unworn mcp                                    the same tools as an MCP server, on stdio
+ *     unworn tools                                  every tool with its arguments (--json for agents)
+ */
+
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { describeOptions, kebab, parseArguments, UsageError } from './args.js';
+import { ask, runDaemon } from './daemon.js';
+import { McpServer, serveStdio } from './mcp.js';
+import { HeadsetPage } from './page.js';
+import { format } from './print.js';
+import { GUIDE, Toolbox, toolSpecs } from './tools.js';
+
+declare const __UNWORN_VERSION__: string | undefined;
+const VERSION = typeof __UNWORN_VERSION__ === 'string' ? __UNWORN_VERSION__ : '0.0.0-dev';
+
+/** The script that is put into pages: `dist/unworn.js`, built by `npm run build:lib`. */
+function loadBundle(): string {
+  for (const place of ['./unworn.js', '../dist/unworn.js']) {
+    const path = fileURLToPath(new URL(place, import.meta.url));
+    if (existsSync(path)) return readFileSync(path, 'utf8');
+  }
+  throw new Error('dist/unworn.js is missing. Build it with: npm run build:lib');
+}
+
+function makeToolbox(): Toolbox {
+  let bundle: string | null = null;
+  return new Toolbox({
+    open: (options) => HeadsetPage.open({ ...options, bundle: (bundle ??= loadBundle()) }),
+  });
+}
+
+function overview(): string {
+  const width = Math.max(...toolSpecs.map((t) => t.name.length));
+  return [
+    `unworn ${VERSION}: an AR/VR headset in software, for running WebXR pages with no headset.`,
+    '',
+    'Usage:',
+    '  unworn open <address> [--enter]   open a page on the simulated headset (starts a browser)',
+    '  unworn <tool> [options]           drive it; each prints its result as JSON',
+    '  unworn close                      close the page and the browser',
+    '  unworn mcp                        serve the same tools to an agent over MCP (stdio)',
+    '  unworn tools [--json]             list every tool with its arguments',
+    '  unworn <tool> --help              the options of one tool',
+    '',
+    'Tools:',
+    ...toolSpecs.map((t) => `  ${t.name.padEnd(width)}  ${t.title}`),
+    '',
+    'Options for every tool:',
+    '  --session <name>   keep several pages apart: each name has its own browser (default: "default")',
+    '  --json <object>    give the arguments as one JSON object',
+    '',
+    GUIDE,
+  ].join('\n');
+}
+
+function toolHelp(name: string): string {
+  const spec = toolSpecs.find((t) => t.name === name);
+  if (!spec) return overview();
+  const required = (spec.inputSchema.required ?? []).map((r) => ` <${kebab(r)}>`).join('');
+  const options = describeOptions(spec.inputSchema);
+  return [
+    `unworn ${name}${required} [options]`,
+    '',
+    spec.description,
+    ...(options ? ['', 'Options:', options] : []),
+    ...(name === 'screenshot'
+      ? [
+          '  --out <file>\n      Where to write the picture. Default: unworn-screenshot.png (or .jpg).',
+        ]
+      : []),
+  ].join('\n');
+}
+
+async function main(words: string[]): Promise<number> {
+  const [command, ...rest] = words;
+  if (!command || command === 'help' || command === '--help' || command === '-h') {
+    console.log(rest[0] ? toolHelp(rest[0]) : overview());
+    return 0;
+  }
+  if (command === '--version' || command === '-v' || command === 'version') {
+    console.log(VERSION);
+    return 0;
+  }
+  if (command === 'tools') {
+    if (rest.includes('--json')) {
+      console.log(
+        JSON.stringify(
+          toolSpecs.map(({ name, description, inputSchema }) => ({
+            name,
+            description,
+            inputSchema,
+          })),
+          null,
+          2,
+        ),
+      );
+    } else {
+      console.log(toolSpecs.map((t) => toolHelp(t.name)).join('\n\n\n'));
+    }
+    return 0;
+  }
+  if (command === 'mcp') {
+    const toolbox = makeToolbox();
+    const server = new McpServer(toolbox, { name: 'unworn', title: 'Unworn', version: VERSION });
+    await serveStdio(server, process.stdin, process.stdout);
+    await toolbox.closeAll();
+    return 0;
+  }
+  if (command === 'daemon') {
+    const at = rest.indexOf('--session');
+    await runDaemon(makeToolbox(), at === -1 ? 'default' : (rest[at + 1] ?? 'default'));
+    return 0;
+  }
+
+  const spec = toolSpecs.find((t) => t.name === command || t.name === command.replace(/-/g, '_'));
+  if (!spec) {
+    console.error(`unworn: there is no command "${command}".\n\n${overview()}`);
+    return 2;
+  }
+  if (rest.includes('--help') || rest.includes('-h')) {
+    console.log(toolHelp(spec.name));
+    return 0;
+  }
+  const { args, extra } = parseArguments(spec.inputSchema, rest, ['session', 'out']);
+  const session = extra.session ?? process.env.UNWORN_SESSION ?? 'default';
+  const answer = await ask(
+    session,
+    { tool: spec.name, args },
+    // Only "open" starts the background process: the rest need a page that is already there.
+    spec.name === 'open' ? { command: [process.execPath, fileURLToPath(import.meta.url)] } : null,
+  );
+  if (!answer.ok) {
+    console.error(`unworn: ${answer.error}`);
+    return answer.usage ? 2 : 1;
+  }
+  let value = answer.value;
+  const picture = answer.pictures[0];
+  if (picture) {
+    const file = resolve(
+      extra.out ?? `unworn-screenshot.${picture.mimeType === 'image/jpeg' ? 'jpg' : 'png'}`,
+    );
+    writeFileSync(file, Buffer.from(picture.data, 'base64'));
+    value = { ...(value as object), file };
+  }
+  console.log(format(value));
+  return 0;
+}
+
+main(process.argv.slice(2)).then(
+  (code) => {
+    process.exitCode = code;
+  },
+  (error: unknown) => {
+    const text = error instanceof Error ? error.message : String(error);
+    console.error(`unworn: ${text}`);
+    process.exitCode = error instanceof UsageError ? 2 : 1;
+  },
+);

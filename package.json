@@ -28,16 +28,31 @@
   },
   "license": "MIT",
   "type": "module",
+  "bin": {
+    "unworn": "dist/cli.mjs"
+  },
+  "files": [
+    "dist/cli.mjs",
+    "dist/unworn.js",
+    "dist/unworn.mjs",
+    "docs/*.md",
+    "llms.txt",
+    "AGENTS.md",
+    "CHANGELOG.md"
+  ],
   "engines": {
-    "node": ">=20.19"
+    "node": ">=22.12"
   },
   "scripts": {
     "dev": "vite",
-    "build": "vite build",
+    "build": "vite build && npm run build:lib",
+    "build:lib": "node scripts/build-lib.mjs",
+    "prepare": "node scripts/build-lib.mjs",
     "preview": "vite preview",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "test:watch": "vitest",
+    "test:browser": "npm run build:lib && vitest run --config vitest.browser.config.ts",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
     "check": "npm run typecheck && npm run format:check && npm run test"

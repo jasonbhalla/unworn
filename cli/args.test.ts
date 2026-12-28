@@ -1,0 +1,85 @@
+import { describe, expect, it } from 'vitest';
+import { s } from '../src/control/schema.js';
+import { describeOptions, parseArguments, UsageError } from './args.js';
+
+const schema = s.object(
+  {
+    url: s.string('The address.'),
+    yaw: s.number('Degrees.', { default: 0 }),
+    target: s.numbers('A point.', 3),
+    hand: s.choice('Which hand.', ['left', 'right'], 'right'),
+    enter: s.boolean('Also enter.'),
+    holdMs: s.number('How long.'),
+  },
+  ['url'],
+);
+const parse = (...words: string[]) => parseArguments(schema, words, ['session', 'out']);
+
+describe('parseArguments', () => {
+  it('reads options by the schema', () => {
+    expect(parse('--yaw', '30', '--hand', 'left').args).toEqual({ yaw: 30, hand: 'left' });
+    expect(parse('--yaw=-12.5').args).toEqual({ yaw: -12.5 });
+  });
+
+  it('takes a negative number as a value', () => {
+    expect(parse('--yaw', '-30').args).toEqual({ yaw: -30 });
+  });
+
+  it('reads a point with commas, spaces or brackets', () => {
+    expect(parse('--target', '0,1.2,-1').args).toEqual({ target: [0, 1.2, -1] });
+    expect(parse('--target', '0 1.2 -1').args).toEqual({ target: [0, 1.2, -1] });
+    expect(parse('--target', '[0, 1.2, -1]').args).toEqual({ target: [0, 1.2, -1] });
+    expect(parse('--target=-0.5,1,-2').args).toEqual({ target: [-0.5, 1, -2] });
+  });
+
+  it('fills required arguments from bare words', () => {
+    expect(parse('http://localhost:5173/', '--enter').args).toEqual({
+      url: 'http://localhost:5173/',
+      enter: true,
+    });
+  });
+
+  it('reads booleans', () => {
+    expect(parse('--enter').args).toEqual({ enter: true });
+    expect(parse('--no-enter').args).toEqual({ enter: false });
+    expect(parse('--enter=false').args).toEqual({ enter: false });
+    expect(parse('--enter', 'false', '--yaw', '1').args).toEqual({ enter: false, yaw: 1 });
+  });
+
+  it('turns --some-name into someName', () => {
+    expect(parse('--hold-ms', '200').args).toEqual({ holdMs: 200 });
+  });
+
+  it('takes everything as JSON', () => {
+    expect(parse('--json', '{"yaw": 5, "target": [1, 2, 3]}').args).toEqual({
+      yaw: 5,
+      target: [1, 2, 3],
+    });
+    expect(() => parse('--json', '[1]')).toThrow(UsageError);
+    expect(() => parse('--json', '{nope')).toThrow(UsageError);
+  });
+
+  it("keeps the command line's own options apart", () => {
+    const { args, extra } = parse('--session', 'a', '--yaw', '1', '--out=view.png');
+    expect(args).toEqual({ yaw: 1 });
+    expect(extra).toEqual({ session: 'a', out: 'view.png' });
+  });
+
+  it('says what is wrong', () => {
+    expect(() => parse('--yaw', 'abc')).toThrow('--yaw takes a number, not "abc".');
+    expect(() => parse('--pitch', '3')).toThrow(
+      /There is no option --pitch here\. The options are: --url, --yaw/,
+    );
+    expect(() => parse('--yaw')).toThrow('--yaw needs a value.');
+    expect(() => parse('a', 'b')).toThrow('Unexpected "b".');
+  });
+
+  it('describes the options', () => {
+    const text = describeOptions(schema);
+    expect(text).toContain('--url <string> (required)');
+    expect(text).toContain('--hand <left|right>');
+    expect(text).toContain('--target <n,n,n>');
+    expect(text).toContain('--hold-ms <number>');
+    expect(text).toContain('Default: right.');
+  });
+});

@@ -1,0 +1,382 @@
+/**
+ * The tools: everything that can be done to a page with the simulated headset
+ * in it, each with a name, a description and a schema for its arguments.
+ *
+ * The MCP server offers them to an agent as they are; the command-line tool
+ * offers them as subcommands. They are the commands of `src/control` (look,
+ * walk, point, click, wait, status…) and, around them, the ones that need the
+ * browser: open a page, start its XR session, take a picture, run a script,
+ * read the console.
+ */
+
+import { commands } from '../src/control/commands.js';
+import { s, validate, type ObjectSchema, type Schema } from '../src/control/schema.js';
+import {
+  DEVICES,
+  type LogEntry,
+  type OpenOptions,
+  type Picture,
+  type ScreenshotRequest,
+} from './page.js';
+
+/** What a tool needs of an open page. `HeadsetPage` is the real one. */
+export interface PageLike {
+  command(name: string, params?: Record<string, unknown>): Promise<unknown>;
+  enterXR(options?: {
+    text?: string;
+    selector?: string;
+    mode?: 'immersive-vr' | 'immersive-ar';
+  }): Promise<{ mode: string; clicked: string | null }>;
+  exitXR(): Promise<void>;
+  presenting(): Promise<boolean>;
+  screenshot(request?: ScreenshotRequest): Promise<Picture>;
+  evaluate(expression: string): Promise<unknown>;
+  logs(options?: { limit?: number; errorsOnly?: boolean }): LogEntry[];
+  newErrors(): string[];
+  url(): Promise<string>;
+  close(): Promise<void>;
+}
+
+export interface ToolSpec {
+  name: string;
+  /** A few words, for lists. */
+  title: string;
+  description: string;
+  inputSchema: ObjectSchema;
+  /** True if the tool changes nothing. */
+  readOnly: boolean;
+  /** True if the tool reaches outside this machine's simulation (it loads a web page). */
+  openWorld: boolean;
+}
+
+export interface ToolResult {
+  /** Plain data, shown to the caller as JSON. */
+  value: unknown;
+  pictures?: Picture[];
+}
+
+/** The caller asked for something that cannot be done as asked: the message says what to change. */
+export class ToolError extends Error {
+  override name = 'ToolError';
+}
+
+const pageParam = s.string(
+  'Which open page, by the id that "open" returned. Left out: the page opened last.',
+);
+
+function withPage(schema: ObjectSchema): ObjectSchema {
+  return { ...schema, properties: { ...schema.properties, page: pageParam } };
+}
+
+function titleOf(name: string): string {
+  const words = name.replace(/_/g, ' ');
+  return words.charAt(0).toUpperCase() + words.slice(1);
+}
+
+const browserTools: ToolSpec[] = [
+  {
+    name: 'open',
+    title: 'Open a page on the simulated headset',
+    description:
+      'Open a web page in a browser of its own (headless Chrome), with a simulated AR/VR headset as its WebXR device: navigator.xr works, on any machine, with no headset. Returns the id of the page. Next, start the page\'s XR session with "enter_xr" (or pass enter: true here), then drive the wearer with "look", "walk", "point", "click" and see the result with "screenshot" and "status". Simulated time moves only while a command runs, so the same commands give the same frames every time.',
+    inputSchema: s.object(
+      {
+        url: s.string('The address of the page, such as http://localhost:5173/.'),
+        device: s.choice(
+          'The device to simulate: "mixed-reality" is a headset with video passthrough (immersive-ar and immersive-vr), "virtual-reality" a closed headset (immersive-vr only), "glasses" see-through glasses with a narrow field of view (immersive-ar only).',
+          DEVICES,
+          'mixed-reality',
+        ),
+        enter: s.boolean('Also start the XR session, as "enter_xr" does with no arguments.', {
+          default: false,
+        }),
+        tracking: s.choice(
+          '"stand-in": the page is given the exact pose of the head. "vio": the pose comes from the headset\'s own tracker, working from simulated cameras and an inertial sensor, with the small errors that brings.',
+          ['stand-in', 'vio'],
+          'stand-in',
+        ),
+        clock: s.choice(
+          '"manual": simulated time moves only while a command runs (reproducible). "realtime": it follows the clock, for watching with a window.',
+          ['manual', 'realtime'],
+          'manual',
+        ),
+        seed: s.integer('Seed for everything random in the simulation.', { default: 1 }),
+        width: s.integer('Width of the browser window in pixels.', {
+          minimum: 320,
+          maximum: 3840,
+          default: 1280,
+        }),
+        height: s.integer('Height of the browser window in pixels.', {
+          minimum: 240,
+          maximum: 2160,
+          default: 720,
+        }),
+        headed: s.boolean('Show the browser window, so that a person can watch.', {
+          default: false,
+        }),
+        software: s.boolean(
+          'Draw in software even if the machine has a graphics card: slower, and independent of the card and its driver. The default uses the graphics card if there is one that works, and software otherwise.',
+          { default: false },
+        ),
+      },
+      ['url'],
+    ),
+    readOnly: false,
+    openWorld: true,
+  },
+  {
+    name: 'close',
+    title: 'Close a page',
+    description: 'Close a page and its browser.',
+    inputSchema: withPage(s.object({})),
+    readOnly: false,
+    openWorld: false,
+  },
+  {
+    name: 'enter_xr',
+    title: 'Start the XR session',
+    description:
+      'Start the page\'s XR session the way a person would: by clicking its "Enter VR" or "Start AR" button. The button is found by the names the common libraries give theirs and by its words; "text" or "selector" names another, and if none is found the answer lists the buttons on the page. Returns the mode of the session. If a session is already running, nothing is clicked.',
+    inputSchema: withPage(
+      s.object({
+        text: s.string('The words on the button to click.'),
+        selector: s.string('A CSS selector for the element to click.'),
+        mode: s.choice('Which kind of session to look for a button for, on a page that has both.', [
+          'immersive-vr',
+          'immersive-ar',
+        ]),
+      }),
+    ),
+    readOnly: false,
+    openWorld: false,
+  },
+  {
+    name: 'exit_xr',
+    title: 'End the XR session',
+    description:
+      'End the XR session from the device\'s side, as when the wearer takes the headset off. The page gets the session\'s "end" event.',
+    inputSchema: withPage(s.object({})),
+    readOnly: false,
+    openWorld: false,
+  },
+  {
+    name: 'screenshot',
+    title: 'Take a picture',
+    description:
+      'A picture of the headset now. view "wearer" (the default) is what the wearer sees through the lens: the app\'s frame after the headset has reprojected it, laid it over the camera video and corrected it for the lens. "app" is the frame the page drew, untouched. "outside" is the room from outside, with the wearer and the controllers in it: use it to see where things are. "page" is the browser window.',
+    inputSchema: withPage(
+      s.object({
+        view: s.choice('What to show.', ['wearer', 'app', 'outside', 'page'], 'wearer'),
+        eye: s.choice('Which eye, for "wearer" and "app".', ['left', 'right', 'both'], 'left'),
+        width: s.integer('Width of the picture in pixels.', {
+          minimum: 64,
+          maximum: 4096,
+          default: 960,
+        }),
+        format: s.choice('The file format.', ['png', 'jpeg'], 'png'),
+      }),
+    ),
+    readOnly: true,
+    openWorld: false,
+  },
+  {
+    name: 'evaluate',
+    title: 'Run JavaScript in the page',
+    description:
+      "Run a JavaScript expression in the page and return its value, which must be plain data (JSON); a promise is waited for. For reading the app's own state, or for clicking something on the page. The headset is at window.unworn.",
+    inputSchema: withPage(
+      s.object({ expression: s.string('The JavaScript expression to evaluate.') }, ['expression']),
+    ),
+    readOnly: false,
+    openWorld: false,
+  },
+  {
+    name: 'console',
+    title: "Read the page's console",
+    description:
+      'What the page wrote to its console, and its uncaught errors, newest last. Errors are also reported with the result of every other tool as they happen.',
+    inputSchema: withPage(
+      s.object({
+        limit: s.integer('How many of the newest entries to return.', {
+          minimum: 1,
+          maximum: 500,
+          default: 50,
+        }),
+        errorsOnly: s.boolean('Only errors and uncaught exceptions.', { default: false }),
+      }),
+    ),
+    readOnly: true,
+    openWorld: false,
+  },
+];
+
+const commandTools: ToolSpec[] = commands.map((command) => ({
+  name: command.name,
+  title: titleOf(command.name),
+  description: command.details ? `${command.summary} ${command.details}` : command.summary,
+  inputSchema: withPage(command.params),
+  readOnly: command.readOnly === true,
+  openWorld: false,
+}));
+
+/** Every tool, in the order they are listed. */
+export const toolSpecs: readonly ToolSpec[] = [
+  ...browserTools.slice(0, 4),
+  ...commandTools,
+  ...browserTools.slice(4),
+];
+
+const specByName = new Map(toolSpecs.map((spec) => [spec.name, spec]));
+
+/** A short guide for whoever is about to use the tools. */
+export const GUIDE = [
+  'Unworn is an AR/VR headset simulated in software. These tools open a web page in headless Chrome with that headset as its WebXR device, so a WebXR app can be run, driven and looked at with no hardware.',
+  'A typical run: "open" the page, "enter_xr", then "look", "walk", "point", "click" as the wearer would, "screenshot" to see the result and "status" to read it as numbers, and "close" at the end.',
+  'Lengths are metres and angles are degrees. Points are given in the page\'s own WebXR "local" reference space unless "space" says otherwise: −Z is the way the wearer faced when the session began, +Y is up, +X is to the right. "local-floor" is the same with its origin on the floor.',
+  'Simulated time moves only while a tool runs: a tool that moves the head or a hand returns when the motion is over, and "wait" lets time pass. The same tools in the same order give the same frames.',
+].join('\n');
+
+export interface ToolboxOptions {
+  /** Open a page. The real one is `HeadsetPage.open`. */
+  open(options: Omit<OpenOptions, 'bundle'>): Promise<PageLike>;
+}
+
+/** The open pages, and the tools run against them. */
+export class Toolbox {
+  private readonly pages = new Map<string, PageLike>();
+  private latest: string | null = null;
+  private count = 0;
+
+  constructor(private readonly options: ToolboxOptions) {}
+
+  get openPages(): number {
+    return this.pages.size;
+  }
+
+  private page(id: unknown): { id: string; page: PageLike } {
+    const wanted = (id as string | undefined) ?? this.latest;
+    if (wanted === null) {
+      throw new ToolError(
+        'No page is open. Open one first with "open" and the address of the page.',
+      );
+    }
+    const page = this.pages.get(wanted);
+    if (!page) {
+      const open = [...this.pages.keys()];
+      throw new ToolError(
+        `There is no open page "${wanted}".` +
+          (open.length ? ` The open pages are: ${open.join(', ')}.` : ' No page is open.'),
+      );
+    }
+    return { id: wanted, page };
+  }
+
+  /** Run a tool. Throws a `ToolError` if it cannot be done as asked. */
+  async call(name: string, args: unknown = {}): Promise<ToolResult> {
+    const spec = specByName.get(name);
+    if (!spec) {
+      throw new ToolError(
+        `There is no tool "${name}". The tools are: ${toolSpecs.map((t) => t.name).join(', ')}.`,
+      );
+    }
+    const problems = validate(spec.inputSchema as Schema, args ?? {});
+    if (problems.length) throw new ToolError(`${name}: ${problems.join('; ')}.`);
+    const a = (args ?? {}) as Record<string, any>;
+
+    try {
+      if (name === 'open') return await this.open(a);
+      const { id, page } = this.page(a.page);
+      const { page: _page, ...rest } = a;
+      const result = await this.run(name, id, page, rest);
+      if (name !== 'close') {
+        const errors = page.newErrors();
+        if (errors.length && typeof result.value === 'object' && result.value !== null) {
+          result.value = { ...result.value, pageErrors: errors };
+        }
+      }
+      return result;
+    } catch (error) {
+      if (error instanceof ToolError) throw error;
+      // What the page or the browser said: for the caller to read, not a fault of this program.
+      throw new ToolError(error instanceof Error ? error.message : String(error));
+    }
+  }
+
+  private async open(a: Record<string, any>): Promise<ToolResult> {
+    const page = await this.options.open({
+      url: a.url,
+      device: a.device,
+      tracking: a.tracking,
+      clock: a.clock,
+      seed: a.seed,
+      width: a.width,
+      height: a.height,
+      headless: a.headed !== true,
+      software: a.software === true,
+    });
+    const id = `page-${++this.count}`;
+    this.pages.set(id, page);
+    this.latest = id;
+    const value: Record<string, unknown> = { page: id, url: await page.url() };
+    if (a.enter === true) {
+      try {
+        value.session = await page.enterXR();
+      } catch (error) {
+        // The page is open and stays open: say so, and why the session did not start.
+        value.session = null;
+        value.enterError = error instanceof Error ? error.message : String(error);
+      }
+    } else {
+      value.next = 'Start the XR session with "enter_xr".';
+    }
+    const errors = page.newErrors();
+    if (errors.length) value.pageErrors = errors;
+    return { value };
+  }
+
+  private async run(
+    name: string,
+    id: string,
+    page: PageLike,
+    a: Record<string, any>,
+  ): Promise<ToolResult> {
+    switch (name) {
+      case 'close': {
+        this.pages.delete(id);
+        if (this.latest === id) this.latest = [...this.pages.keys()].pop() ?? null;
+        await page.close();
+        return { value: { closed: id, openPages: [...this.pages.keys()] } };
+      }
+      case 'enter_xr':
+        return { value: await page.enterXR(a) };
+      case 'exit_xr':
+        await page.exitXR();
+        return { value: { presenting: await page.presenting() } };
+      case 'screenshot': {
+        const picture = await page.screenshot(a);
+        return {
+          value: {
+            view: a.view ?? 'wearer',
+            mimeType: picture.mimeType,
+            bytes: picture.data.length,
+          },
+          pictures: [picture],
+        };
+      }
+      case 'evaluate':
+        return { value: { value: (await page.evaluate(a.expression)) ?? null } };
+      case 'console':
+        return { value: { entries: page.logs(a) } };
+      default:
+        return { value: await page.command(name, a) };
+    }
+  }
+
+  /** Close every page. */
+  async closeAll(): Promise<void> {
+    const pages = [...this.pages.values()];
+    this.pages.clear();
+    this.latest = null;
+    await Promise.all(pages.map((page) => page.close().catch(() => undefined)));
+  }
+}
