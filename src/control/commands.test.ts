@@ -222,11 +222,11 @@ describe('the commands', () => {
     let direction = v3.vec3();
     t.sightLine = ([x, y]) => {
       asked.push([x, y]);
-      if (x >= picture.width || y >= picture.height) return { picture, line: null };
+      if (x >= picture.width || y >= picture.height) return { picture, line: null, shown: false };
       const head = t.headset.wearer.kinematics.worldFromHead;
       origin = pose.transformPoint(head, [-0.032, 0, 0]);
       direction = quat.rotate(head.q, v3.normalize([-x / 1000, -y / 1000, -1]));
-      return { picture, line: { origin, direction } };
+      return { picture, line: { origin, direction }, shown: true };
     };
     const result = (await runCommand(t, 'point', { pixel: [200, 300] })) as Record<string, unknown>;
     expect(asked).toEqual([[200, 300]]);
@@ -268,11 +268,111 @@ describe('the commands', () => {
     expect(t.headset.nowNs).toBe(before);
   });
 
+  it('say so when the wearer sees nothing at the pixel', async () => {
+    const t = target();
+    const picture = { width: 960, height: 1000, eye: 'left' as const };
+    t.sightLine = () => {
+      const head = t.headset.wearer.kinematics.worldFromHead;
+      return {
+        picture,
+        line: { origin: head.p, direction: quat.rotate(head.q, [0, 0, -1]) },
+        shown: false,
+      };
+    };
+    const result = (await runCommand(t, 'click', { pixel: [3, 4] })) as { note: string };
+    expect(result.note).toBe(
+      'The wearer sees nothing at the pixel 3,4: it is in the black part of the picture, outside what the lens shows. The controller was aimed along that line all the same.',
+    );
+  });
+
+  it("say where a point is in the picture of the wearer's view", async () => {
+    const t = target();
+    const picture = { width: 960, height: 1000, eye: 'left' as const };
+    // What a page answers: a picture whose middle is straight ahead of the head, 500 pixels to
+    // a tangent of one.
+    const asked: number[][] = [];
+    t.sightPixel = (world) => {
+      asked.push([world[0], world[1], world[2]]);
+      const head = t.headset.wearer.kinematics.worldFromHead;
+      const p = pose.inverseTransformPoint(head, world);
+      if (!(p[2] < 0)) return { picture, pixel: null, distance: 0, shown: false };
+      const pixel: [number, number] = [
+        Math.floor(480 + (500 * p[0]) / -p[2]),
+        Math.floor(500 - (500 * p[1]) / -p[2]),
+      ];
+      const shown = pixel[0] >= 0 && pixel[0] < 960 && pixel[1] >= 0 && pixel[1] < 1000;
+      return { picture, pixel, distance: v3.length(p), shown };
+    };
+    const head = t.headset.wearer.kinematics.worldFromHead;
+    const ahead = Array.from(pose.transformPoint(head, [0.2, -0.1, -2]));
+    const before = t.headset.nowNs;
+    const seen = (await runCommand(t, 'locate', { target: ahead, space: 'world' })) as {
+      pixel: number[];
+      inView: boolean;
+      distance: number;
+      picture: unknown;
+      note?: string;
+    };
+    expect(asked[0][0]).toBeCloseTo(ahead[0], 9);
+    expect(seen.pixel).toEqual([530, 525]);
+    expect(seen.inView).toBe(true);
+    expect(seen.distance).toBeCloseTo(Math.hypot(0.2, 0.1, 2), 3);
+    expect(seen.picture).toEqual(picture);
+    expect(seen.note).toBeUndefined();
+    // Nothing moved, and no time passed.
+    expect(t.headset.nowNs).toBe(before);
+
+    // A point out of view is given a pixel outside the picture; one behind the wearer, none.
+    const aside = Array.from(pose.transformPoint(head, [3, 0, -1]));
+    const out = (await runCommand(t, 'locate', { target: aside, space: 'world' })) as {
+      pixel: number[];
+      inView: boolean;
+    };
+    expect(out.pixel[0]).toBeGreaterThan(960);
+    expect(out.inView).toBe(false);
+    const behind = Array.from(pose.transformPoint(head, [0, 0, 2]));
+    const none = (await runCommand(t, 'locate', { target: behind, space: 'world' })) as {
+      pixel: null;
+      inView: boolean;
+      distance: number;
+      note: string;
+    };
+    expect(none.pixel).toBeNull();
+    expect(none.inView).toBe(false);
+    expect(none.distance).toBeCloseTo(2, 3);
+    expect(none.note).toContain('behind the wearer, 180° round');
+
+    // "look_at" says where its target ended in the picture.
+    const looked = (await runCommand(t, 'look_at', { target: aside, space: 'world' })) as {
+      target: { pixel: number[]; offCentre: number };
+      picture: unknown;
+    };
+    expect(looked.target.offCentre).toBeLessThan(1);
+    expect(Math.abs(looked.target.pixel[0] - 480)).toBeLessThan(8);
+    expect(looked.picture).toEqual(picture);
+
+    // Without a picture there is no pixel to give.
+    delete t.sightPixel;
+    await expect(runCommand(t, 'locate', { target: ahead, space: 'world' })).rejects.toThrow(
+      'which only a page in a browser has',
+    );
+    const blind = (await runCommand(t, 'look_at', { target: ahead, space: 'world' })) as {
+      target: { pixel?: number[] };
+      picture?: unknown;
+    };
+    expect(blind.target.pixel).toBeUndefined();
+    expect(blind.picture).toBeUndefined();
+  });
+
   it("say so when the line of sight is out of the arm's reach", async () => {
     const t = target();
     const picture = { width: 960, height: 1000, eye: 'left' as const };
     // A line that passes three metres above the wearer.
-    t.sightLine = () => ({ picture, line: { origin: [0, 4.6, 0], direction: [0, 0, -1] } });
+    t.sightLine = () => ({
+      picture,
+      line: { origin: [0, 4.6, 0], direction: [0, 0, -1] },
+      shown: true,
+    });
     const result = (await runCommand(t, 'point', { pixel: [1, 1] })) as { note: string };
     expect(result.note).toContain('could not bring the controller onto this line of sight');
   });

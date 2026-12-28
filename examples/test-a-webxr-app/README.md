@@ -13,7 +13,7 @@ npm test
 ```text
 ok 1 - the app draws on the headset
 ok 2 - the trigger lights the cube the controller points at
-ok 3 - the wearer turns to a cube and lights what is in the middle of their view
+ok 3 - the wearer turns to a cube and lights it by clicking where they see it
 ok 4 - a second pull of the trigger puts a cube out
 ok 5 - the app reported no errors
 ```
@@ -32,14 +32,15 @@ desktop machine.
 ## How a test goes
 
 ```js
-import { HeadsetPage } from 'unworn';
+import { HeadsetPage, readPixels } from 'unworn';
 
 const page = await HeadsetPage.open({ url, device: 'virtual-reality' });
 await page.enterXR(); // presses the app's own "Enter VR" button
 
 await page.command('look_at', { target: [-1.5, 1.4, 0] }); // the wearer turns their head
-const picture = await page.screenshot(); // what they see through the lens: a PNG
-await page.command('click', { pixel: [480, 525] }); // the trigger, on what is seen at that pixel
+const picture = readPixels(await page.screenshot()); // what they see through the lens
+const green = picture.find((r, g, b) => g > 60 && g > 2 * r && g > 2 * b); // the green cube in it
+await page.command('click', { pixel: green.pixel }); // the trigger, on what is seen at that pixel
 
 await page.evaluate('app.cubes[1].lit'); // ask the app what happened
 ```
@@ -48,7 +49,9 @@ await page.evaluate('app.cubes[1].lit'); // ask the app what happened
   `thumbstick` and more. [Driving the headset](https://github.com/jasonbhalla/unworn/blob/main/docs/driving.md)
   lists them all.
 - A point is given in the coordinates of the app's own WebXR reference space, or with no
-  coordinates at all, as a pixel of the picture of what the wearer sees.
+  coordinates at all, as a pixel of the picture of what the wearer sees. `readPixels()` reads that
+  picture, and the `locate` command turns a point into its pixel. (What the wearer looks straight
+  at is not in the middle of the picture: the picture is the left eye's.)
 - Simulated time moves only while a command runs, so a test gives the same frames on a fast
   machine and a slow one.
 - `test-results/` holds the pictures the tests saved. The workflow uploads them, so a failing run

@@ -90,6 +90,15 @@ picture as it would be taken now, with the width and the eye of the last one tak
 the left eye if none was): take the picture, read the pixel, click. The result repeats the
 picture's size, to check against the picture the pixel was read from.
 
+**The middle of the view is not the middle of the picture.** The picture is one eye's, and an eye
+sits to one side of the head and sees further outward than toward the nose: a thing the wearer looks
+straight at is to the right of the middle of the left eye's picture (at x = 542 of 960 on the two
+headsets, for a thing 1.5 m away). So "look at it, then click the middle" misses a small thing.
+`look_at` says where its target is in the picture (`target.pixel` in its result), `locate --target
+x,y,z` says it for any point without moving anything, and both go straight into `click --pixel`. A
+pixel in the black part of the picture, outside what the lens shows, is aimed along all the same,
+and the result says in a `note` that the wearer sees nothing there.
+
 **Points are in the page's WebXR coordinates.** A point given to a command, and every position in a
 result, is in the WebXR reference space the page asked for (`local-floor` for three.js, A-Frame and
 Babylon.js by default): the coordinates in which the page is given the head and the controllers.
@@ -127,9 +136,10 @@ JSON Schema.
 | `exit_xr`            | End the session from the device's side.                                                                                                                                                                                                                             |
 | `status`             | The session, head, what the wearer is looking at, the kind of input, hands (what each holds, its shape, whether the headset tracks it), eyes, tracking error, registration, timing, stage switches and the room, as numbers.                                        |
 | `room`               | The simulated room in the page's coordinates: its named places, and its flat surfaces (floor, walls, table tops) as rectangles.                                                                                                                                     |
+| `locate`             | Where a point is in the picture of the wearer's view: `--target x,y,z` gives its pixel, whether the wearer can see that place, how far it is, and what of the room is in front of it. Nothing moves.                                                                |
 | `wait`               | Let simulated time pass.                                                                                                                                                                                                                                            |
 | `look`               | Turn the head by an angle: `--yaw` (left is positive) and `--pitch` (up is positive), in degrees.                                                                                                                                                                   |
-| `look_at`            | Turn the head to look at a point: `--target x,y,z`. The result says what of the room is then in the middle of the view.                                                                                                                                             |
+| `look_at`            | Turn the head to look at a point: `--target x,y,z`. The result says what of the room is then in the middle of the view, and at which pixel of the picture the point is (`target.pixel`).                                                                            |
 | `walk`               | Walk by a distance (`--forward`, `--right`) or to a point on the floor (`--to x,z`).                                                                                                                                                                                |
 | `set_height`         | Crouch or stand: `--eye-height 1.05`, metres above the floor.                                                                                                                                                                                                       |
 | `shake_head`         | Shake or nod quickly (`--axis yaw` or `pitch`), and report how well content stayed in place.                                                                                                                                                                        |
@@ -430,11 +440,13 @@ test('the trigger switches the cube that is pointed at', async () => {
 `enterXR()`, `exitXR()`, `command(name, arguments)` for every command in the table above,
 `screenshot()`, `startRecording()` and `stopRecording()` (the video and the film strip as buffers,
 and with `{ animation: true }` the animated picture too), `evaluate()` for JavaScript in the page,
-`logs()` and `newErrors()` for what the page reported, and `close()`. `commands` is the list of
-commands with the JSON Schema of their arguments. The module is an ES module with type declarations,
-has no dependencies, and starts the Chrome, Chromium or Edge that is installed, over the Chrome
-DevTools Protocol. On a machine with no graphics card, pass `renderScale: 0.25` ([see
-above](#on-a-machine-with-no-graphics-card)).
+`logs()` and `newErrors()` for what the page reported, and `close()`. `readPixels(picture)` reads a
+picture that `screenshot()` gave into pixels: `at(x, y)` is the colour there, and `find(test)` the
+middle of the pixels of a colour (`picture.find((r, g, b) => r > 180 && g < 80 && b < 80)?.pixel`),
+to click on a thing by how it looks. `commands` is the list of commands with the JSON Schema of
+their arguments. The module is an ES module with type declarations, has no dependencies, and starts
+the Chrome, Chromium or Edge that is installed, over the Chrome DevTools Protocol. On a machine with
+no graphics card, pass `renderScale: 0.25` ([see above](#on-a-machine-with-no-graphics-card)).
 
 The same simulated headset can also be loaded by the page itself:
 `import { install } from 'unworn/browser'`, or the script `unworn/unworn.js`

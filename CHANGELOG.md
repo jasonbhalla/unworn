@@ -7,6 +7,8 @@ versions will follow [Semantic Versioning](https://semver.org/) once there is a 
 
 ### Changed
 
+- `click`, `point` and `look_eyes` with a pixel in the black part of the picture, outside what the
+  lens shows, say so in a `note`. They aimed along it without a word before.
 - The commands take and give points in the reference space the page asks the viewer's pose in
   (a new option of the WebXR layer, `onViewerPose`), where they used the space the page had asked
   for last. A page that asks for several spaces is read rightly, and a space the page moves, as a
@@ -45,6 +47,10 @@ versions will follow [Semantic Versioning](https://semver.org/) once there is a 
 
 ### Fixed
 
+- `examples/test-a-webxr-app` clicked the middle of the picture after `look_at`, which is not
+  where the looked-at thing is (the picture is the left eye's; the thing is at x = 542 of 960).
+  It worked only because its cube is large. The test now finds the cube in the picture by its
+  colour, and the guide says where the middle of the view is.
 - Sunlight no longer leaks along the junctions of the room's walls, floor and ceiling as a thin
   bright line (the shadow map's depth bias let it through). Every view of the room changes by
   that line.
@@ -61,6 +67,11 @@ versions will follow [Semantic Versioning](https://semver.org/) once there is a 
 
 ### Added
 
+- The `locate` command: the pixel of the picture of the wearer's view at which a point is, whether
+  the wearer can see that place, how far it is and what of the room is in front of it. `look_at`
+  returns the same for its target (`target.pixel`).
+- `readPixels()`, exported by the package: a picture from `screenshot()` as pixels, with `at(x, y)`
+  and `find(test)`, so that a test can find a thing in the picture by its colour and click it.
 - Hands as input. `install({ input: 'hands' })`, `data-input="hands"` or `unworn open --input hands`:
   the wearer's hands are empty and the headset tracks them. Each is a `tracked-pointer` input
   source with the profiles `generic-hand` and `generic-hand-select`, a ray along the index finger,

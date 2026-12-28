@@ -241,7 +241,8 @@ What makes it fit for tests and agents:
   holds the controller out along their line of sight through it, so its ray meets whatever is seen
   there, at any distance. No coordinates, whatever the app does with its scene. On a device with
   hands the hand's ray is laid along that line and the hand pinches; on one with the eyes and a
-  pinch the eyes turn to what is seen there.
+  pinch the eyes turn to what is seen there. `locate --target x,y,z` says at which pixel a point is,
+  and in a test `readPixels()` finds a thing in the picture by its colour.
 - **Or give a point**, in the WebXR reference space the page draws in: the coordinates in which the
   page gets the head and the controllers, and those of its scene unless it moves its camera rig.
 - **The room is known.** On a device that sees the room, results say what of it is in the middle

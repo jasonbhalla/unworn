@@ -52,6 +52,11 @@ export interface ControlTarget {
    */
   sightLine?: (pixel: readonly [number, number]) => SightLine;
   /**
+   * The other way round: the pixel of that picture at which a point of the
+   * room is seen now.
+   */
+  sightPixel?: (point: ArrayLike<number>) => SightPixel;
+  /**
    * The `select` and `squeeze` events the page has been given since this was
    * last called, oldest first.
    */
@@ -86,6 +91,27 @@ export interface SightLine {
   picture: { width: number; height: number; eye: 'left' | 'right' };
   /** Where the eye is and the way it looks through the pixel, in the room. */
   line: { origin: ArrayLike<number>; direction: ArrayLike<number> } | null;
+  /**
+   * False where the picture is black because the lens shows the wearer
+   * nothing there: past its edge, or past the edge of the panel behind it.
+   */
+  shown: boolean;
+}
+
+/** What `ControlTarget.sightPixel` answers. */
+export interface SightPixel {
+  /** The picture the pixel is counted in. */
+  picture: { width: number; height: number; eye: 'left' | 'right' };
+  /**
+   * The pixel the point is seen at, counted from the picture's top left
+   * corner. It can lie outside the picture. Null for a point that is not in
+   * front of the eye.
+   */
+  pixel: [number, number] | null;
+  /** How far the point is from the eye, metres. */
+  distance: number;
+  /** Whether the pixel is in the picture, where the lens shows the wearer something. */
+  shown: boolean;
 }
 
 export class CommandError extends Error {
@@ -469,6 +495,23 @@ function bearing(t: ControlTarget, world: ArrayLike<number>): number {
   return Math.acos(Math.min(1, Math.max(-1, cos))) / DEG;
 }
 
+/** A sentence for a pixel of the picture at which the wearer sees nothing. */
+function notShown(x: number, y: number, aimed: 'controller' | 'hand' | 'eyes'): string {
+  const done = aimed === 'eyes' ? 'eyes were turned' : `${aimed} was aimed`;
+  return `The wearer sees nothing at the pixel ${x},${y}: it is in the black part of the picture, outside what the lens shows. The ${done} along that line all the same.`;
+}
+
+/**
+ * Where a point of the room is in the picture of the wearer's view, for a result: the pixel, the
+ * picture it is counted in, and whether the wearer can see anything there. Null where there is no
+ * picture (no browser).
+ */
+function inPicture(t: ControlTarget, world: ArrayLike<number>) {
+  if (!t.sightPixel) return null;
+  const { picture, pixel, shown } = t.sightPixel(world);
+  return { pixel, picture, shown };
+}
+
 interface Aimed {
   /** What to say with the result about how the controller was aimed. */
   report: Record<string, unknown>;
@@ -494,7 +537,7 @@ function aim(t: ControlTarget, hand: Handedness, p: Record<string, unknown>): Ai
       );
     }
     const [x, y] = p.pixel as number[];
-    const { picture, line } = t.sightLine([x, y]);
+    const { picture, line, shown } = t.sightLine([x, y]);
     if (!line) {
       throw new CommandError(
         `The pixel ${x},${y} is outside the picture of the wearer's view, which is ${picture.width} by ${picture.height} (as "screenshot" gives it).`,
@@ -505,6 +548,7 @@ function aim(t: ControlTarget, hand: Handedness, p: Record<string, unknown>): Ai
     hands.enqueue(hand, { type: 'aimAlong', origin, direction });
     // The picture the pixel was counted in: to check against the one the pixel was read from.
     const report: Record<string, unknown> = { pixel: [x, y], picture };
+    if (!shown) report.note = notShown(x, y, held);
     return {
       report,
       after(which) {
@@ -515,7 +559,7 @@ function aim(t: ControlTarget, hand: Handedness, p: Record<string, unknown>): Ai
         const cos = v3.dot(quat.rotate(ray.q, [0, 0, -1]), direction);
         const turned = Math.acos(Math.min(1, Math.max(-1, cos))) / DEG;
         if (off > 0.03 || turned > 2) {
-          report.note = `The arm could not bring the ${held} onto this line of sight: its ray starts ${round(off * 1000, 0)} mm from the line and points ${round(turned, 1)}° away from it. Turn the wearer toward what is to be clicked, or use the other hand.`;
+          report.note = `${shown ? '' : `${notShown(x, y, held)} `}The arm could not bring the ${held} onto this line of sight: its ray starts ${round(off * 1000, 0)} mm from the line and points ${round(turned, 1)}° away from it. Turn the wearer toward what is to be clicked, or use the other hand.`;
         }
       },
     };
@@ -551,12 +595,13 @@ function aimEyes(t: ControlTarget, p: Record<string, unknown>): Aimed | null {
       );
     }
     const [x, y] = p.pixel as number[];
-    const { picture, line } = t.sightLine([x, y]);
+    const { picture, line, shown } = t.sightLine([x, y]);
     if (!line) {
       throw new CommandError(
         `The pixel ${x},${y} is outside the picture of the wearer's view, which is ${picture.width} by ${picture.height} (as "screenshot" gives it).`,
       );
     }
+    if (!shown) report.note = notShown(x, y, 'eyes');
     const direction = v3.normalize(line.direction);
     // The picture is one eye's and the eyes' line of sight starts between the two, so it takes a
     // distance to know where to look: that of the room behind the pixel if the wearer sees the
@@ -690,6 +735,51 @@ export const commands: readonly CommandDefinition[] = [
     run: (t) => roomState(t),
   },
   {
+    name: 'locate',
+    summary: "Say where a point is in the picture of the wearer's view.",
+    details:
+      'Turns a point in coordinates into the pixel of the picture "screenshot" gives now (960 wide and the left eye, unless the last one taken was asked for otherwise): to read the colour the page drew there, or to give to "click" and "point" as "pixel". Nothing moves. "pixel" is null for a point behind the wearer, and can lie outside the picture for a point that is out of view; "inView" says whether the wearer can see that place of the picture (it is false in the black part, outside what the lens shows). On a device that shows the room, "room" is what of the room lies on the line of sight to the point, if anything is nearer than the point: a thing the page draws there is then behind a real surface. The result is true for this instant: the pixel changes as soon as the head moves.',
+    params: s.object(
+      { target: s.numbers('The point: [x, y, z] in metres.', 3), space: spaceParam },
+      ['target'],
+    ),
+    readOnly: true,
+    run(t, p) {
+      if (!t.sightPixel) {
+        throw new CommandError(
+          '"locate" needs the picture of the wearer\'s view, which only a page in a browser has.',
+        );
+      }
+      const h = t.headset;
+      const world = toWorld(t, p.target, p.space);
+      const { picture, pixel, shown, distance } = t.sightPixel(world);
+      const head = h.wearer.kinematics.worldFromHead;
+      const result: Record<string, unknown> = {
+        pixel,
+        inView: shown,
+        // From the eye whose picture it is; from the head for a point behind it.
+        distance: round(pixel ? distance : v3.distance(world, head.p)),
+        picture,
+      };
+      if (!pixel) {
+        result.note = `The point is behind the wearer, ${round(bearing(t, world), 0)}° round from the way they face: "look_at" turns the head to it.`;
+        return result;
+      }
+      // What of the room is in the way, on a device whose wearer sees the room.
+      const seesRoom =
+        h.profile.seeThrough === 'optical' ||
+        (h.profile.seeThrough === 'passthrough' && h.showPassthrough);
+      const line = t.sightLine?.(pixel).line;
+      if (seesRoom && line) {
+        const origin = line.origin;
+        const direction = v3.normalize(v3.sub(world, origin));
+        const room = roomAlong(t, origin, direction);
+        if (room && room.distance < distance - 0.01) result.room = room;
+      }
+      return result;
+    },
+  },
+  {
     name: 'wait',
     summary: 'Let simulated time pass.',
     details:
@@ -751,7 +841,7 @@ export const commands: readonly CommandDefinition[] = [
     name: 'look_at',
     summary: 'Turn the head to look at a point.',
     details:
-      'The point ends in the middle of the wearer\'s view, to within the small movements of a head that is held still. The result says how far off the middle it ended ("target.offCentre", degrees) and, on a see-through device, what of the room is in the middle of the view ("gaze").',
+      'The point ends in the middle of the wearer\'s view, to within the small movements of a head that is held still. That is not the middle of the picture "screenshot" gives: the picture is one eye\'s, and an eye sits to one side of the head and sees further outward than toward the nose. "target.pixel" in the result is where the point is in that picture now, for "click" with "pixel" or for reading its colour. The result also says how far off the middle of the view it ended ("target.offCentre", degrees) and, on a see-through device, what of the room is in the middle of the view ("gaze").',
     params: s.object(
       { target: s.numbers('The point to look at: [x, y, z] in metres.', 3), space: spaceParam },
       ['target'],
@@ -776,13 +866,17 @@ export const commands: readonly CommandDefinition[] = [
       });
       const elapsedMs = await settle(t);
       const offTarget = off();
+      const seen = inPicture(t, target);
       return {
         ...moved(t, elapsedMs),
         target: {
           distance: round(v3.distance(target, head.p)),
           // How far from the middle of the view the target ended, degrees.
           offCentre: round(offTarget, 1),
+          // Where it is in the picture of the wearer's view: not the picture's middle.
+          ...(seen ? { pixel: seen.pixel } : {}),
         },
+        ...(seen ? { picture: seen.picture } : {}),
         ...(offTarget > 2
           ? {
               note: `The head does not tip that far: the target is ${Math.round(offTarget)} degrees from the middle of the view.`,

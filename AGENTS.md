@@ -44,6 +44,7 @@ node dist/cli.mjs close
 - Commands belong to the project folder they are run in (the nearest with a `.git` or a
   `package.json`), each with a browser of its own. `--session <name>` (or `UNWORN_SESSION`) names
   one instead: needed only for two agents in the same folder.
+- What the wearer looks straight at is not in the middle of the picture (the picture is the left eye's): `look_at` gives the pixel its target is at (`target.pixel`), and `locate --target x,y,z` gives it for any point. Either goes into `click --pixel`.
 - `screenshot --view outside` shows the simulated room, the wearer and their controllers or hands
   from above, and nothing of what the page draws.
 - The headset's input is `controllers` (the default), `hands` or `gaze-pinch` (`open --input`, or

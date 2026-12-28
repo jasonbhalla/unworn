@@ -23,6 +23,8 @@ export { DEVICES, INPUTS, HeadsetPage, PageError } from './page.js';
 export { attach, AttachedHeadset } from './attach.js';
 export type { AttachOptions, DriverPage } from './attach.js';
 export { HeadsetControls } from './controls.js';
+export { readPixels } from './pixels.js';
+export type { Found, Pixels } from './pixels.js';
 export type {
   AnimationRequest,
   LogEntry,

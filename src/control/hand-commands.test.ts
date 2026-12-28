@@ -236,6 +236,7 @@ describe('click', () => {
         return {
           picture: { width: 960, height: 540, eye: 'left' },
           line: { origin: eye, direction: v3.normalize(v3.sub(world, eye)) },
+          shown: true,
         };
       };
       const result = await d.run('click', { pixel: [500, 300] });
@@ -265,6 +266,7 @@ describe('click', () => {
       return {
         picture: { width: 960, height: 540, eye: 'left' },
         line: { origin: eye, direction: v3.normalize(v3.sub(world, eye)) },
+        shown: true,
       };
     };
     const result = await d.run('click', { pixel: [500, 300] });

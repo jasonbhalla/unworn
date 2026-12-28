@@ -10,6 +10,7 @@
  */
 
 import { m3, m4, pose, quat } from '../math/index.js';
+import { GREEN, lensUndistort } from '../display/lens.js';
 import type { FovTangents } from '../display/profile.js';
 import {
   NO_DEPTH_DISTANCE,
@@ -448,6 +449,59 @@ export class HeadsetView {
     const d = quat.rotate(worldFromEye.q, [tx / n, ty / n, -1 / n]);
     const p = worldFromEye.p;
     return { origin: [p[0], p[1], p[2]], direction: [d[0], d[1], d[2]] };
+  }
+
+  /**
+   * The other way round from `viewRay`: where in a viewport that `drawEyeView`
+   * drew into a point of the world is seen by that eye now (canvas pixels,
+   * origin at the bottom left; it may lie outside the viewport), and how far
+   * from the eye the point is. Null for a point that is not in front of the
+   * eye. The simulator's truth.
+   */
+  viewPoint(
+    eyeName: EyeName,
+    viewport: Rect,
+    point: ArrayLike<number>,
+  ): { x: number; y: number; distance: number } | null {
+    const eye = this.eye(eyeName);
+    const fov = this.viewFov(eye, viewport.width / viewport.height);
+    const worldFromEye = pose.compose(
+      this.headset.wearer.kinematics.worldFromHead,
+      eye.geometry.headFromEye,
+    );
+    const p = pose.inverseTransformPoint(worldFromEye, point);
+    if (!(p[2] < -1e-6)) return null;
+    const u = (p[0] / -p[2] + fov.left) / (fov.left + fov.right),
+      v = (p[1] / -p[2] + fov.down) / (fov.up + fov.down);
+    return {
+      x: viewport.x + u * viewport.width,
+      y: viewport.y + v * viewport.height,
+      distance: Math.hypot(p[0], p[1], p[2]),
+    };
+  }
+
+  /**
+   * Whether the wearer sees anything at a point of the view that `drawEyeView`
+   * draws: false where the picture is black because the lens shows nothing
+   * there (past its edge, or past the edge of the panel behind it). Glasses
+   * that are seen through show the room everywhere.
+   */
+  viewShows(eyeName: EyeName, viewport: Rect, x: number, y: number): boolean {
+    const profile = this.headset.profile;
+    if (profile.seeThrough === 'optical') return true;
+    const eye = this.eye(eyeName);
+    const fov = this.viewFov(eye, viewport.width / viewport.height);
+    const tx = -fov.left + ((x - viewport.x) / viewport.width) * (fov.left + fov.right),
+      ty = -fov.down + ((y - viewport.y) / viewport.height) * (fov.up + fov.down);
+    const lens = profile.display.lens;
+    const t = Math.hypot(tx, ty);
+    if (lens.aperture > 0 && t >= lens.aperture) return false;
+    // The point of the panel that the lens brings to this direction (in green).
+    const k = t > 0 ? lensUndistort(lens, GREEN, t) / t : 1;
+    const extent = eye.geometry.panelExtent;
+    const px = tx * k,
+      py = ty * k;
+    return px >= -extent.left && px <= extent.right && py >= -extent.down && py <= extent.up;
   }
 
   /**

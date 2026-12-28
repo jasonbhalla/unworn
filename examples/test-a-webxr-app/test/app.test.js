@@ -6,7 +6,7 @@ import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { extname } from 'node:path';
 import { after, before, test } from 'node:test';
-import { HeadsetPage } from 'unworn';
+import { HeadsetPage, readPixels } from 'unworn';
 
 const app = new URL('../app/', import.meta.url);
 const results = new URL('../test-results/', import.meta.url);
@@ -65,12 +65,14 @@ test('the trigger lights the cube the controller points at', async () => {
   assert.deepEqual(await lit(), { red: true, green: false, blue: false });
 });
 
-test('the wearer turns to a cube and lights what is in the middle of their view', async () => {
+test('the wearer turns to a cube and lights it by clicking where they see it', async () => {
   await page.command('look_at', { target: [-1.5, 1.4, 0] }); // the green cube, to the left
-  // No coordinates for the click this time: a pixel of the picture of what the wearer sees.
-  const picture = await page.screenshot();
-  const middle = [Math.round(picture.width / 2), Math.round(picture.height / 2)];
-  await page.command('click', { pixel: middle });
+  // No coordinates for the click this time: the cube is found in the picture of what the wearer
+  // sees, by its colour, and clicked at that pixel.
+  const picture = readPixels(await page.screenshot());
+  const green = picture.find((r, g, b) => g > 60 && g > 2 * r && g > 2 * b);
+  assert.ok(green, 'nothing green in the picture of what the wearer sees');
+  await page.command('click', { pixel: green.pixel });
   assert.deepEqual(await lit(), { red: true, green: true, blue: false });
   await writeFile(new URL('after-the-turn.png', results), (await page.screenshot()).data);
 });

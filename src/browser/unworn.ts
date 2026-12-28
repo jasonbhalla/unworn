@@ -21,6 +21,7 @@ import {
   type CommandDefinition,
   type ControlTarget,
   type SightLine,
+  type SightPixel,
 } from '../control/commands.js';
 
 import { deviceProfiles, type DeviceProfile, type DeviceProfileName } from '../display/profile.js';
@@ -431,6 +432,7 @@ export class Unworn {
       runtime: this.runtime,
       appSpace: () => this.appSpace,
       sightLine: (pixel) => this.sightLine(pixel),
+      sightPixel: (point) => this.sightPixel(point),
       takeInputEvents: () => this.inputEvents.splice(0),
       step: (ms, seen) => this.step(ms, seen),
     };
@@ -527,10 +529,42 @@ export class Unworn {
     const index = Math.floor(x / each);
     const eye = eyes[Math.min(Math.max(index, 0), eyes.length - 1)];
     const picture = { width, height, eye };
-    if (!(x >= 0 && y >= 0 && y < height && index < eyes.length)) return { picture, line: null };
+    if (!(x >= 0 && y >= 0 && y < height && index < eyes.length))
+      return { picture, line: null, shown: false };
     // The middle of the pixel, counted from the bottom as the view's own rectangles are.
     const rect = { x: index * each, y: 0, width: each, height };
-    return { picture, line: view.viewRay(eye, rect, x + 0.5, height - (y + 0.5)) };
+    const cx = x + 0.5,
+      cy = height - (y + 0.5);
+    return {
+      picture,
+      line: view.viewRay(eye, rect, cx, cy),
+      shown: view.viewShows(eye, rect, cx, cy),
+    };
+  }
+
+  /**
+   * The other way round: the pixel of that picture at which a point of the
+   * room is seen now, by the first eye in the picture.
+   */
+  private sightPixel(point: ArrayLike<number>): SightPixel {
+    const view = this.ensureView();
+    const { width, eyes } = this.wearerPicture;
+    const eye = eyes[0];
+    const height = Math.round(width / eyes.length / (view.viewAspect(eye) || 4 / 3));
+    const each = Math.floor(width / eyes.length);
+    const picture = { width, height, eye };
+    const rect = { x: 0, y: 0, width: each, height };
+    const at = view.viewPoint(eye, rect, point);
+    if (!at) return { picture, pixel: null, distance: 0, shown: false };
+    const x = Math.floor(at.x),
+      y = Math.floor(height - at.y);
+    const inside = x >= 0 && x < each && y >= 0 && y < height;
+    return {
+      picture,
+      pixel: [x, y],
+      distance: at.distance,
+      shown: inside && view.viewShows(eye, rect, at.x, at.y),
+    };
   }
 
   /**

@@ -18,6 +18,7 @@ import { promisify } from 'node:util';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { sessionPaths } from './daemon.js';
 import { HeadsetPage } from './page.js';
+import { readPixels } from './pixels.js';
 import { decodePng, isBlue, isGreen, isMagenta, isRed, share } from './testing/png.js';
 
 const here = (path: string) => fileURLToPath(new URL(path, import.meta.url));
@@ -145,6 +146,18 @@ describe('a WebXR page on the simulated headset', () => {
     }
     expect(count).toBeGreaterThan(100);
     const pixel = [Math.round(sumX / count), Math.round(sumY / count)];
+    // The library's own reader of pictures finds the same.
+    const pixels = readPixels(shot);
+    const red = pixels.find(isRed);
+    expect(red?.count).toBe(count);
+    expect(red?.pixel).toEqual(pixel);
+    expect(red && red.box.width * red.box.height).toBeGreaterThanOrEqual(count);
+    expect(isRed(...(pixels.at(pixel[0], pixel[1]).slice(0, 3) as [number, number, number]))).toBe(
+      true,
+    );
+    expect(pixels.find(isMagenta)).toBeNull();
+    expect(() => pixels.at(pixels.width, 0)).toThrow('is not in the picture, which is 480 by');
+    expect(() => readPixels(new Uint8Array([0xff, 0xd8, 0xff]))).toThrow('this picture is a JPEG');
     const before = (await page.evaluate('app.selects.length')) as number;
 
     const result = (await page.command('click', { pixel })) as {
@@ -176,6 +189,73 @@ describe('a WebXR page on the simulated headset', () => {
       "outside the picture of the wearer's view, which is 480 by",
     );
     await page.command('rest_hand', { ready: true });
+  });
+
+  it("says where a point is in the picture of the wearer's view", async () => {
+    interface Located {
+      pixel: [number, number] | null;
+      inView: boolean;
+      distance: number;
+      picture: { width: number; height: number; eye: string };
+      note?: string;
+    }
+    // The green cube is to the wearer's left, so behind the edge of what they see; the page
+    // draws nothing behind them.
+    const cube = [-1.5, 1.6, 0];
+    const unseen = await page.command<Located>('locate', { target: cube });
+    expect(unseen.inView).toBe(false);
+    const behind = await page.command<Located>('locate', { target: [0, 1.6, 1.5] });
+    expect(behind.pixel).toBeNull();
+    expect(behind.note).toContain('behind the wearer');
+
+    const looked = await page.command<{
+      target: { pixel: [number, number]; offCentre: number };
+      picture: Located['picture'];
+    }>('look_at', { target: cube });
+    expect(looked.target.offCentre).toBeLessThan(1);
+    const shot = decodePng(
+      (await page.screenshot({ view: 'wearer', width: looked.picture.width })).data,
+    );
+    expect(looked.picture).toEqual({ width: shot.width, height: shot.height, eye: 'left' });
+    // The middle of the wearer's view is not the middle of one eye's picture: the left eye sits
+    // to the left of the head's middle, and sees further to the left than to the right.
+    const [x, y] = looked.target.pixel;
+    expect(x).toBeGreaterThan(shot.width / 2 + shot.width / 40);
+    // The page drew the cube there.
+    const at = 4 * (y * shot.width + x);
+    expect(isGreen(shot.data[at], shot.data[at + 1], shot.data[at + 2])).toBe(true);
+
+    // "locate" gives the same pixel with nothing moved, and a click on it selects the cube.
+    const located = await page.command<Located>('locate', { target: cube });
+    expect(located.pixel).toEqual([x, y]);
+    expect(located.inView).toBe(true);
+    expect(located.distance).toBeGreaterThan(1.2);
+    expect(located.distance).toBeLessThan(1.8);
+    const before = (await page.evaluate('app.selects.length')) as number;
+    const click = await page.command<{ events: string[]; note?: string }>('click', {
+      pixel: located.pixel,
+    });
+    expect(click.events).toEqual(['selectstart', 'select', 'selectend']);
+    expect(click.note).toBeUndefined();
+    const selects = (await page.evaluate('app.selects')) as {
+      origin: number[];
+      direction: number[];
+    }[];
+    expect(selects).toHaveLength(before + 1);
+    const { origin, direction } = selects[selects.length - 1];
+    const to = cube.map((v, i) => v - origin[i]);
+    const along = to.reduce((sum, v, i) => sum + v * direction[i], 0);
+    expect(Math.hypot(...to.map((v, i) => v - along * direction[i]))).toBeLessThan(0.08);
+
+    // The corner of the picture is black: the lens shows nothing there, and a command that is
+    // given such a pixel says so.
+    const corner = await page.command<{ note?: string }>('point', { pixel: [2, 2] });
+    expect(corner.note).toContain('The wearer sees nothing at the pixel 2,2');
+    const corners = 4 * (2 * shot.width + 2);
+    expect(shot.data[corners] + shot.data[corners + 1] + shot.data[corners + 2]).toBeLessThan(12);
+
+    await page.command('rest_hand', { ready: true });
+    await page.command('look_at', { target: [0, 1.6, -1.5] });
   });
 
   it('walks the wearer, and the app sees the head move', async () => {
