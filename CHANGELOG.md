@@ -60,6 +60,9 @@ versions will follow [Semantic Versioning](https://semver.org/) once there is a 
   example uses it to hide its blocks behind the room's furniture. A depth texture holds
   depth-buffer values, which is what three.js reads; `depthTexture: 'raw'`
   (`unworn open --depth-texture raw`) gives the texture the module describes. See `docs/webxr.md`.
+- A library for Node: `import { HeadsetPage } from 'unworn'` opens a WebXR page on the simulated
+  headset from a test in any runner, with type declarations (`dist/types`). `unworn/browser` is
+  `install()` for a page, and `unworn/unworn.js` the script for a script tag.
 - Aiming at what is seen: `point --pixel x,y` and `click --pixel x,y` take a pixel of the picture
   of the wearer's view. The wearer holds the controller out along their line of sight through it
   (a new hand action, `aimAlong`), so its ray meets whatever is seen there at any distance, with

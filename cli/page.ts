@@ -10,6 +10,7 @@
  *     await page.close();
  */
 
+import { loadBundle } from './bundle.js';
 import type { Cdp, CdpEvent } from './cdp.js';
 import { launchChrome, type Browser, type LaunchOptions } from './chrome.js';
 
@@ -42,8 +43,11 @@ export interface OpenOptions extends LaunchOptions {
   depthTexture?: 'depth-buffer' | 'raw';
   /** How long to wait for the page to load, ms. Default 30 000. */
   timeoutMs?: number;
-  /** The text of `dist/unworn.js`: the script put into the page. */
-  bundle: string;
+  /**
+   * The script put into the page: the text of `dist/unworn.js`. Left out, the one this package
+   * was built with is used.
+   */
+  bundle?: string;
 }
 
 export interface LogEntry {
@@ -235,7 +239,7 @@ export class HeadsetPage {
       };
       // Before any script of the page, in the page itself and not in its frames.
       await page.send('Page.addScriptToEvaluateOnNewDocument', {
-        source: `if (window.top === window) {\nwindow.UNWORN_OPTIONS = ${JSON.stringify(settings)};\n${options.bundle}\n}`,
+        source: `if (window.top === window) {\nwindow.UNWORN_OPTIONS = ${JSON.stringify(settings)};\n${options.bundle ?? loadBundle()}\n}`,
       });
 
       const timeoutMs = options.timeoutMs ?? 30_000;
@@ -367,11 +371,14 @@ export class HeadsetPage {
     }
   }
 
-  /** Run one of the commands that drive the wearer and the headset. */
-  command(name: string, params: Record<string, unknown> = {}): Promise<unknown> {
+  /**
+   * Run one of the commands that drive the wearer and the headset, and return its result:
+   * plain data. `T` says what the caller takes the result to be.
+   */
+  command<T = unknown>(name: string, params: Record<string, unknown> = {}): Promise<T> {
     return this.evaluate(
       `window.unworn.command(${JSON.stringify(name)}, ${JSON.stringify(params)})`,
-    );
+    ) as Promise<T>;
   }
 
   /** True while the page has an immersive session. */

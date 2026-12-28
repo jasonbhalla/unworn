@@ -12,7 +12,7 @@
  *     unworn tools                                  every tool with its arguments (--json for agents)
  */
 
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
@@ -32,20 +32,8 @@ import { GUIDE, Toolbox, toolSpecs } from './tools.js';
 declare const __UNWORN_VERSION__: string | undefined;
 const VERSION = typeof __UNWORN_VERSION__ === 'string' ? __UNWORN_VERSION__ : '0.0.0-dev';
 
-/** The script that is put into pages: `dist/unworn.js`, built by `npm run build:lib`. */
-function loadBundle(): string {
-  for (const place of ['./unworn.js', '../dist/unworn.js']) {
-    const path = fileURLToPath(new URL(place, import.meta.url));
-    if (existsSync(path)) return readFileSync(path, 'utf8');
-  }
-  throw new Error('dist/unworn.js is missing. Build it with: npm run build:lib');
-}
-
 function makeToolbox(): Toolbox {
-  let bundle: string | null = null;
-  return new Toolbox({
-    open: (options) => HeadsetPage.open({ ...options, bundle: (bundle ??= loadBundle()) }),
-  });
+  return new Toolbox({ open: (options) => HeadsetPage.open(options) });
 }
 
 function overview(): string {

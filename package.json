@@ -28,13 +28,30 @@
   },
   "license": "MIT",
   "type": "module",
+  "main": "./dist/node.mjs",
+  "types": "./dist/types/cli/library.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/types/cli/library.d.ts",
+      "default": "./dist/node.mjs"
+    },
+    "./browser": {
+      "types": "./dist/types/src/browser/unworn.d.ts",
+      "default": "./dist/unworn.mjs"
+    },
+    "./unworn.js": "./dist/unworn.js",
+    "./dist/*": "./dist/*",
+    "./package.json": "./package.json"
+  },
   "bin": {
     "unworn": "dist/cli.mjs"
   },
   "files": [
     "dist/cli.mjs",
+    "dist/node.mjs",
     "dist/unworn.js",
     "dist/unworn.mjs",
+    "dist/types",
     "docs/*.md",
     "llms.txt",
     "AGENTS.md",

@@ -4,15 +4,16 @@ Unworn can run a WebXR page with nobody at the controls. A script, a command in 
 agent opens the page on the simulated headset, moves the wearer's head and hands, and reads back
 what the app showed, as pictures and as numbers. No headset, no changes to the page.
 
-There are three ways in, and they offer the same commands:
+There are four ways in, and they offer the same commands:
 
-| Way in                                      | For                                                          |
-| ------------------------------------------- | ------------------------------------------------------------ |
-| [The `unworn` command](#the-command-line)   | a shell, a CI job, an agent that runs shell commands         |
-| [The MCP server](#the-mcp-server)           | an agent that uses tools through the Model Context Protocol  |
-| [`window.unworn` in the page](#in-the-page) | a test that already drives a browser (Playwright, Puppeteer) |
+| Way in                                       | For                                                          |
+| -------------------------------------------- | ------------------------------------------------------------ |
+| [The `unworn` command](#the-command-line)    | a shell, a CI job, an agent that runs shell commands         |
+| [The MCP server](#the-mcp-server)            | an agent that uses tools through the Model Context Protocol  |
+| [`import … from 'unworn'`](#in-a-test-suite) | a test suite in Node (Vitest, Jest, `node:test`)             |
+| [`window.unworn` in the page](#in-the-page)  | a test that already drives a browser (Playwright, Puppeteer) |
 
-The first two need Chrome, Chromium or Edge on the machine, and Node 22.12 or newer. Nothing is
+The first three need Chrome, Chromium or Edge on the machine, and Node 22.12 or newer. Nothing is
 downloaded: the browser is found where it is installed (also one that Playwright or Puppeteer
 installed), or named with the environment variable `CHROME_PATH`.
 
@@ -288,11 +289,51 @@ session.
 
 ## In a test suite
 
-The command line and MCP server are thin layers over one class, `HeadsetPage`
-([`cli/page.ts`](../cli/page.ts)), which starts the browser and talks to it over the Chrome
-DevTools Protocol with no dependencies. Until it is published as a package, the end-to-end tests of
-this repository show it in use: [`cli/end-to-end.browser.ts`](../cli/end-to-end.browser.ts) opens a
-small WebXR page, turns the head, clicks, and checks the colours in the pictures.
+The command line and the MCP server are thin layers over one class, `HeadsetPage`, and the package
+exports it for Node. A test in any runner (Vitest, Jest, `node:test`, Playwright Test) opens the
+page on the simulated headset and drives it:
+
+```ts
+import { afterAll, beforeAll, expect, test } from 'vitest';
+import { HeadsetPage, type Status } from 'unworn';
+
+let page: HeadsetPage;
+
+beforeAll(async () => {
+  page = await HeadsetPage.open({ url: 'http://localhost:5173/', device: 'virtual-reality' });
+  await page.enterXR(); // clicks the page's own XR button
+});
+afterAll(() => page.close());
+
+test('the trigger switches the cube that is pointed at', async () => {
+  const shot = await page.screenshot(); // { data: PNG bytes, width, height }
+  // …find the cube in the picture, or know where it is…
+  const click = await page.command<{ events: string[] }>('click', { pixel: [385, 700] });
+  expect(click.events).toContain('select');
+  expect(await page.evaluate('app.state.switched')).toBe(1);
+
+  const status = await page.command<Status>('status');
+  expect(status.session?.framesSubmitted).toBeGreaterThan(0);
+  expect(page.newErrors()).toEqual([]); // nothing thrown or logged as an error by the page
+});
+```
+
+`HeadsetPage.open()` takes the options of `unworn open` (`device`, `tracking`, `seed`, `clock`,
+`renderScale`, `headless`, the window's `width` and `height`…), and the page has `enterXR()`,
+`exitXR()`, `command(name, arguments)` for every command in the table above, `screenshot()`,
+`evaluate()` for JavaScript in the page, `logs()` and `newErrors()` for what the page reported,
+and `close()`. `commands` is the list of commands with the JSON Schema of their arguments. The
+module is an ES module with type declarations, has no dependencies, and starts the Chrome,
+Chromium or Edge that is installed, over the Chrome DevTools Protocol. On a machine with no
+graphics card, pass `renderScale: 0.25` ([see above](#on-a-machine-with-no-graphics-card)).
+
+The same simulated headset can also be put into a page that another tool drives:
+`import { install } from 'unworn/browser'`, or the script `unworn/unworn.js`
+([In the page](#in-the-page)).
+
+The end-to-end tests of this repository use the class the same way:
+[`cli/end-to-end.browser.ts`](../cli/end-to-end.browser.ts) opens a small WebXR page, turns the
+head, clicks, and checks the colours in the pictures.
 
 ## What is simulated, and what is not
 

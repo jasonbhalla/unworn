@@ -160,6 +160,19 @@ npx unworn close
 
 ![Commands in a shell, and the two pictures they produced: the wearer's view of a three.js app in the simulated room, and the room from outside with the wearer in it](docs/images/driving.jpg)
 
+A test suite in Node imports the same driver, with types:
+
+```ts
+import { HeadsetPage } from 'unworn';
+
+const page = await HeadsetPage.open({ url: 'http://localhost:5173/', device: 'virtual-reality' });
+await page.enterXR();
+const click = await page.command<{ events: string[] }>('click', { pixel: [385, 700] });
+expect(click.events).toContain('select');
+expect(await page.evaluate('app.state.switched')).toBe(1);
+await page.close();
+```
+
 `unworn mcp` serves the same commands to an agent as a
 [Model Context Protocol](https://modelcontextprotocol.io/) server:
 

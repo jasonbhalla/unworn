@@ -439,6 +439,29 @@ describe('opening pages', () => {
     }
   });
 
+  it('is a library for Node: the built module opens a page with nothing else given', async () => {
+    const library = (await import(here('../dist/node.mjs'))) as typeof import('./library.js');
+    expect(library.version).toMatch(/^\d+\.\d+\.\d+/);
+    expect(library.commands.map((command) => command.name)).toContain('click');
+    expect(existsSync(here('../dist/types/cli/library.d.ts'))).toBe(true);
+    // No `bundle`: the module finds the page script it was built with.
+    const page = await library.HeadsetPage.open({
+      url,
+      device: 'virtual-reality',
+      renderScale: SCALE,
+    });
+    try {
+      await page.enterXR();
+      const status = await page.command<import('./library.js').Status>('status');
+      expect(status.session?.mode).toBe('immersive-vr');
+      expect(status.room.seenByWearer).toBe(false);
+      const picture = await page.screenshot({ width: 320 });
+      expect(picture.width).toBe(320);
+    } finally {
+      await page.close();
+    }
+  });
+
   it('says when nothing answers at the address', async () => {
     await expect(open({ url: 'http://127.0.0.1:9/' })).rejects.toThrow(
       /Could not open .*127\.0\.0\.1:9/,

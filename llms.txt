@@ -17,6 +17,8 @@ npx unworn tools --json                               # every command, with JSON
 npx -y github:jasonbhalla/unworn mcp                  # the same commands as an MCP server (stdio)
 ```
 
+From a test suite in Node, the same driver is a typed library: `import { HeadsetPage } from 'unworn'`, then `const page = await HeadsetPage.open({ url })`, `await page.enterXR()`, `await page.command('click', { pixel: [385, 700] })`, `await page.screenshot()`, `await page.evaluate('…')`, `await page.close()`.
+
 With nothing installed, `npx -y github:jasonbhalla/unworn <command>` runs the same tool. In a checkout of the repository, `npm install` builds it and the command is `node dist/cli.mjs`.
 
 Things to know: simulated time moves only while a command runs (`wait --ms 500` lets an animation play); the same commands give the same run; results are JSON on standard output, and a mistake is a sentence on standard error with exit code 2; errors thrown by the page come back in results as `pageErrors`. To aim a controller, prefer `--pixel x,y` (a pixel of the screenshot of the wearer's view) to `--target`: a target is in the WebXR reference space, which differs from the app's scene coordinates when the app moves its camera rig. `click` lists the WebXR events the page was given. Two agents on one machine each need their own `--session <name>`.
