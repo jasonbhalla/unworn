@@ -2,7 +2,10 @@
 
 **A complete AR/VR headset in software, running in a browser tab.** Head and hand tracking, room mapping, display and lenses, each built from scratch and open to explore. Switch a part off and see what breaks.
 
-> **Status: just started.** There is nothing to run yet. This page describes what Unworn is being built to do, and it will say plainly when each part works.
+> **Status: early, and moving.** The foundations are in (the math core and its tests); the first
+> stage you can open in a browser, the display pipeline with reprojection and lens correction, is
+> being built now. This page describes what Unworn is being built to do and says plainly what
+> works today.
 
 ## The idea
 
@@ -25,7 +28,17 @@ The first steps, in order:
 
 ## Contributing
 
-It is too early for code contributions, but ideas, questions and pointers to related work are welcome in the issues.
+Contributions are welcome now, while the project is young and a contributor can shape it most:
+code, tests, measurements from real devices, corrections to the algorithms, ideas and questions.
+You do not need a headset. Start with [CONTRIBUTING.md](CONTRIBUTING.md); the shared conventions
+(frames, units, naming) are in [docs/conventions.md](docs/conventions.md).
+
+```bash
+git clone https://github.com/jasonbhalla/unworn.git
+cd unworn
+npm install
+npm test
+```
 
 ## License
 
