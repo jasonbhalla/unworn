@@ -141,6 +141,8 @@ function buildSwitches(): void {
     const input = document.createElement('input');
     input.type = 'checkbox';
     input.setAttribute('role', 'switch');
+    // By which the guided tour finds the switch of a stage.
+    input.dataset.stage = row.key;
     const what = document.createElement('span');
     what.className = 'what';
     label.append(name, input, what);

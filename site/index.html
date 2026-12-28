@@ -41,6 +41,7 @@
               <option value="glasses">See-through glasses</option>
             </select>
           </label>
+          <button id="tour-start" class="primary" type="button">Take the tour</button>
           <a href="./examples/three/">Run a WebXR app</a>
           <a href="https://github.com/jasonbhalla/unworn#readme">About</a>
           <a href="https://github.com/jasonbhalla/unworn">GitHub</a>
@@ -85,6 +86,23 @@
           <button id="pip" class="pip" type="button" aria-label="Swap with the view from outside">
             <span id="pip-label">From outside</span>
           </button>
+        </div>
+        <div id="tour" class="tour" role="region" aria-label="Guided tour" hidden>
+          <p id="tour-count" class="tour-count"></p>
+          <h3 id="tour-title"></h3>
+          <p id="tour-text" aria-live="polite"></p>
+          <p id="tour-meter" class="tour-meter">
+            <span id="tour-meter-label"></span> <output id="tour-meter-value"></output>
+          </p>
+          <p id="tour-links" class="tour-links" hidden>
+            <a href="?tracker=vio">Use the headset’s own head tracker</a>
+            <a href="./examples/three/">Run a WebXR app on this headset</a>
+          </p>
+          <div class="tour-buttons">
+            <button id="tour-back" type="button">Back</button>
+            <button id="tour-next" class="primary" type="button">Next</button>
+            <button id="tour-end" type="button">End the tour</button>
+          </div>
         </div>
         <div class="stage-bar">
           <p class="caption">
@@ -192,5 +210,6 @@
     </div>
     <noscript><p class="fallback">Unworn runs in the browser and needs JavaScript.</p></noscript>
     <script type="module" src="./main.ts"></script>
+    <script type="module" src="./tour.ts"></script>
   </body>
 </html>

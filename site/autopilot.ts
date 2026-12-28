@@ -77,6 +77,23 @@ export class Autopilot {
     this.step = (this.step + 1) % this.tour.length;
   }
 
+  /**
+   * Walk to a spot on the near side of the table from wherever the wearer is: round the table
+   * by the nearer side, along the paths of the tour, which keep clear of the furniture.
+   */
+  returnTo(x: number, z: number): void {
+    const from = this.wearer.stance;
+    if (Math.hypot(from.x - x, from.z - z) < 0.25) return;
+    const left = from.x < 0;
+    const behind = Math.abs(from.x) < 1 && from.z < -0.9;
+    const beside = Math.abs(from.x) >= 1 && from.z < 0.3;
+    // From behind the table, out to its far corner first; then along its side to the front.
+    if (behind) this.wearer.enqueue(left ? WALK_BACK[0] : WALK_OUT[1]);
+    if (behind || beside) this.wearer.enqueue(left ? WALK_BACK[1] : WALK_OUT[0]);
+    this.wearer.enqueue({ type: 'walkTo', x, z });
+    this.step = 0;
+  }
+
   /** Walk round the table now, watching the virtual object: to the far side, or back from it. */
   walk(): void {
     this.wearer.clearActions();

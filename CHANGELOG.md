@@ -58,6 +58,13 @@ versions will follow [Semantic Versioning](https://semver.org/) once there is a 
 
 ### Added
 
+- A guided tour in the explorer (**Take the tour**, or `?tour` in the address): it switches the
+  parts of the headset off one at a time, moves the wearer's head so that each effect shows, and
+  says what to look at, with the measured error beside it. It follows the device that is chosen,
+  and on a narrow screen its card sits under the view.
+- `docs/architecture.md`: a map of the code, and where each kind of change goes.
+- The checks and the browser tests run on macOS and Windows in continuous integration, beside
+  Linux.
 - Driving the headset from outside the page. One set of commands (`src/control/`: `look`,
   `look_at`, `walk`, `point`, `reach`, `click`, `press`, `thumbstick`, `shake_head`, `wait`,
   `status`, `set_stages` and more, each with a JSON Schema for its arguments) is offered three
