@@ -35,7 +35,9 @@ The wearer looks around the room, shakes their head and walks round the table on
 the view to look around yourself, and use W A S D to walk. Switch a stage off on the left and watch
 the picture, and the numbers on the right, come apart. The buttons under the view shake or nod the
 head and slow time down to a twentieth, and the menu at the top changes the device: a mixed-reality
-headset, a virtual-reality headset or see-through glasses.
+headset, a virtual-reality headset or see-through glasses. The small picture in the corner shows the
+room from outside, with the wearer in it: click it to swap the two views, then drag to move the
+camera.
 
 For scripts, the headset is on `window.headset` in the page, for example
 `headset.switches.videoReprojection = false` and `headset.registration`.

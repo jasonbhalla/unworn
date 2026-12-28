@@ -72,10 +72,14 @@
         >
           <p id="stage-hint">Drag to look around<span class="keys"> · W A S D to walk</span></p>
           <p id="stage-message" hidden></p>
+          <button id="pip" class="pip" type="button" aria-label="Swap with the view from outside">
+            <span id="pip-label">From outside</span>
+          </button>
         </div>
         <div class="stage-bar">
           <p class="caption">
-            What the wearer sees <span id="stage-eye">through the left lens</span>
+            <span id="stage-title">What the wearer sees</span>
+            <span id="stage-eye">through the left lens</span>
           </p>
           <div class="group" role="group" aria-label="Head motion">
             <button id="auto" type="button" aria-pressed="true">Auto</button>

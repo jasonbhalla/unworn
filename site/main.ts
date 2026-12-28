@@ -224,6 +224,23 @@ function buildControls(): void {
 
 // ------------------------------------------------------------- motion and time
 
+/** Which view fills the stage; the other one is the small picture in its corner. */
+let mainView: 'wearer' | 'outside' = params.get('view') === 'outside' ? 'outside' : 'wearer';
+const pip = $('pip');
+const hintText = $('stage-hint').firstChild as Text;
+
+function syncViews(): void {
+  const outside = mainView === 'outside';
+  $('stage-title').textContent = outside ? 'The room from outside' : 'What the wearer sees';
+  $('stage-eye').hidden = outside;
+  $('pip-label').textContent = outside ? 'Wearer’s view' : 'From outside';
+  pip.setAttribute(
+    'aria-label',
+    outside ? 'Swap with the wearer’s view' : 'Swap with the view from outside',
+  );
+  hintText.data = outside ? 'Drag to move the camera' : 'Drag to look around';
+}
+
 let speed = 1;
 const autoButton = $<HTMLButtonElement>('auto');
 
@@ -273,17 +290,34 @@ function takeOver(): void {
 }
 
 function buildInput(): void {
+  pip.addEventListener('pointerdown', (e) => e.stopPropagation());
+  pip.addEventListener('click', () => {
+    mainView = mainView === 'wearer' ? 'outside' : 'wearer';
+    syncViews();
+  });
+  syncViews();
+
   let dragging = false;
   stage.addEventListener('pointerdown', (e) => {
     dragging = true;
     stage.setPointerCapture(e.pointerId);
-    takeOver();
+    if (mainView === 'wearer') takeOver();
+    else $('stage-hint').classList.add('gone');
   });
   const end = () => (dragging = false);
   stage.addEventListener('pointerup', end);
   stage.addEventListener('pointercancel', end);
   stage.addEventListener('pointermove', (e) => {
     if (!dragging) return;
+    if (mainView === 'outside') {
+      // Dragging swings the camera around the room.
+      view.orbit.azimuth -= e.movementX * 0.006;
+      view.orbit.elevation = Math.min(
+        1.45,
+        Math.max(0.08, view.orbit.elevation + e.movementY * 0.005),
+      );
+      return;
+    }
     // Dragging takes hold of the scene: the point under the pointer follows it.
     const radiansPerPixel = 2.2 / Math.max(stage.clientHeight, 200);
     headset.wearer.lookBy(e.movementX * radiansPerPixel, e.movementY * radiansPerPixel);
@@ -417,7 +451,16 @@ function draw(): void {
   gl.viewport(0, 0, canvas.width, canvas.height);
   gl.clearColor(0, 0, 0, 0);
   gl.clear(gl.COLOR_BUFFER_BIT);
-  drawIn(stage, view.viewAspect('left'), (v) => view.drawEyeView('left', v));
+  const wearer = (slot: HTMLElement) =>
+    drawIn(slot, view.viewAspect('left'), (v) => view.drawEyeView('left', v));
+  const outside = (slot: HTMLElement) => drawIn(slot, 0, (v) => view.drawOutside(v));
+  if (mainView === 'wearer') {
+    wearer(stage);
+    outside(pip);
+  } else {
+    outside(stage);
+    wearer(pip);
+  }
   if (profile.seeThrough === 'passthrough') {
     drawIn(slotVideo, videoAspect, (v) => view.drawVideo('left', v));
   }

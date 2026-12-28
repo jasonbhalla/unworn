@@ -249,11 +249,14 @@ export function createLivingRoom(seed = 1): World {
   );
 
   // ---- near wall, behind the wearer: a door, a sideboard and a print
-  m.box([-1.3, 1.02, hd - 0.02], [0.9, 2.04, 0.04], oak);
-  m.box([-0.95, 1.0, hd - 0.06], [0.03, 0.12, 0.05], metal); // handle
-  m.box([-1.3, 2.08, hd - 0.015], [1.02, 0.07, 0.03], white);
-  m.box([-1.78, 1.02, hd - 0.015], [0.06, 2.04, 0.03], white);
-  m.box([-0.82, 1.02, hd - 0.015], [0.06, 2.04, 0.03], white);
+  // (No faces against the wall: from outside the room the wall is not drawn, and
+  // the back of the door would hang in the air.)
+  const onNearWall = { skip: ['pz' as const] };
+  m.box([-1.3, 1.02, hd - 0.02], [0.9, 2.04, 0.04], oak, onNearWall);
+  m.box([-0.95, 1.0, hd - 0.06], [0.03, 0.12, 0.05], metal, onNearWall); // handle
+  m.box([-1.3, 2.08, hd - 0.015], [1.02, 0.07, 0.03], white, onNearWall);
+  m.box([-1.78, 1.02, hd - 0.015], [0.06, 2.04, 0.03], white, onNearWall);
+  m.box([-0.82, 1.02, hd - 0.015], [0.06, 2.04, 0.03], white, onNearWall);
   m.box([1.1, 0.4, hd - 0.22], [1.5, 0.8, 0.42], walnut, { solid: true });
   m.box([0.7, 0.86, hd - 0.22], [0.2, 0.12, 0.2], { texture: 'ceramic', tint: hex('#e07a5f') });
   m.box([1.45, 0.83, hd - 0.2], [0.32, 0.06, 0.24], { texture: 'books', repeat: 0.6 });

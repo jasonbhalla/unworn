@@ -4,6 +4,7 @@ import { NS_PER_MS, NS_PER_S, Scheduler, periodNs } from './clock.js';
 import { Wearer } from './wearer.js';
 import { createLivingRoom } from './room.js';
 import { MeshBuilder, VERTEX_STRIDE } from './world.js';
+import { createAvatar } from './avatar.js';
 import { generateTextures, TEXTURE_NAMES } from './textures.js';
 
 describe('Scheduler', () => {
@@ -163,6 +164,72 @@ describe('world', () => {
       const n = [mesh.vertices[o + 3], mesh.vertices[o + 4], mesh.vertices[o + 5]];
       expect(pos[0] * n[0] + pos[1] * n[1] + pos[2] * n[2]).toBeCloseTo(1, 6);
     }
+  });
+
+  it('builds a closed, outward-facing ellipsoid of the right volume', () => {
+    const radii = [0.3, 0.5, 0.2] as const;
+    const c = [1, 2, 3] as const;
+    const { vertices, indices } = new MeshBuilder()
+      .ellipsoid([...c], [...radii], { texture: 'ceramic' }, 48)
+      .build();
+    const at = (i: number) => {
+      const o = i * VERTEX_STRIDE;
+      return {
+        p: [vertices[o] - c[0], vertices[o + 1] - c[1], vertices[o + 2] - c[2]],
+        n: [vertices[o + 3], vertices[o + 4], vertices[o + 5]],
+      };
+    };
+    for (let i = 0; i < vertices.length / VERTEX_STRIDE; i++) {
+      const { p, n } = at(i);
+      // On the surface, with a unit normal along the surface's gradient.
+      expect((p[0] / radii[0]) ** 2 + (p[1] / radii[1]) ** 2 + (p[2] / radii[2]) ** 2).toBeCloseTo(
+        1,
+        5,
+      );
+      const g = [p[0] / radii[0] ** 2, p[1] / radii[1] ** 2, p[2] / radii[2] ** 2];
+      const gl = Math.hypot(g[0], g[1], g[2]);
+      expect(Math.hypot(n[0], n[1], n[2])).toBeCloseTo(1, 5);
+      expect((n[0] * g[0] + n[1] * g[1] + n[2] * g[2]) / gl).toBeGreaterThan(0.97);
+    }
+    // Signed volume from the triangles: positive only if every face winds outwards.
+    let volume = 0;
+    for (let t = 0; t < indices.length; t += 3) {
+      const a = at(indices[t]).p,
+        b = at(indices[t + 1]).p,
+        d = at(indices[t + 2]).p;
+      const tetra =
+        a[0] * (b[1] * d[2] - b[2] * d[1]) +
+        a[1] * (b[2] * d[0] - b[0] * d[2]) +
+        a[2] * (b[0] * d[1] - b[1] * d[0]);
+      expect(tetra).toBeGreaterThanOrEqual(-1e-12);
+      volume += tetra / 6;
+    }
+    const exact = (4 / 3) * Math.PI * radii[0] * radii[1] * radii[2];
+    expect(volume).toBeGreaterThan(exact * 0.98);
+    expect(volume).toBeLessThan(exact);
+  });
+
+  it('builds a figure of the wearer that stands on the floor under the head', () => {
+    const { head, body, eyeHeight } = createAvatar(1.5);
+    expect(eyeHeight).toBe(1.5);
+    let top = -Infinity,
+      bottom = Infinity,
+      reach = 0;
+    for (let o = 0; o < body.vertices.length; o += VERTEX_STRIDE) {
+      top = Math.max(top, body.vertices[o + 1]);
+      bottom = Math.min(bottom, body.vertices[o + 1]);
+      reach = Math.max(reach, Math.hypot(body.vertices[o], body.vertices[o + 2]));
+    }
+    expect(bottom).toBeCloseTo(0, 6);
+    // The body ends at the neck, below the eyes.
+    expect(top).toBeGreaterThan(1.5 * 0.9);
+    expect(top).toBeLessThan(1.5);
+    expect(reach).toBeLessThan(0.35);
+    for (let o = 0; o < head.vertices.length; o += VERTEX_STRIDE)
+      expect(Math.hypot(head.vertices[o], head.vertices[o + 1], head.vertices[o + 2])).toBeLessThan(
+        0.25,
+      );
+    expect(body.vertices.every(Number.isFinite) && head.vertices.every(Number.isFinite)).toBe(true);
   });
 
   it('builds the living room with valid geometry', () => {

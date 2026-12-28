@@ -168,6 +168,84 @@ export class MeshBuilder {
     return this;
   }
 
+  /**
+   * A closed surface of revolution about the vertical axis through `center`:
+   * `profile` lists (radius, height) pairs from bottom to top, heights relative
+   * to `center`. `squash` scales the depth (Z) relative to the width. Normals
+   * follow the slope of the profile, so the surface is shaded smoothly. Used
+   * for bodies, heads and other rounded things.
+   */
+  revolve(
+    center: V3,
+    profile: [number, number][],
+    material: Material,
+    options: { segments?: number; squash?: number } = {},
+  ): this {
+    const segments = options.segments ?? 20;
+    const squash = options.squash ?? 1;
+    const layer = textureLayer(material.texture);
+    const tint = material.tint ?? [1, 1, 1];
+    const emissive = material.emissive ?? 0;
+    const base = this.vertices.length / VERTEX_STRIDE;
+    const rows = profile.length;
+    for (let r = 0; r < rows; r++) {
+      const [radius, y] = profile[r];
+      // Slope of the profile here, for the normal.
+      const [r0, y0] = profile[Math.max(r - 1, 0)];
+      const [r1, y1] = profile[Math.min(r + 1, rows - 1)];
+      const dr = r1 - r0,
+        dy = y1 - y0;
+      const sl = Math.hypot(dr, dy) || 1;
+      const nr = dy / sl,
+        ny = -dr / sl;
+      for (let i = 0; i <= segments; i++) {
+        const a = (i / segments) * 2 * Math.PI;
+        const cx = Math.cos(a),
+          cz = Math.sin(a);
+        let nx = cx * nr,
+          nz = (cz * nr) / squash;
+        const nl = Math.hypot(nx, ny, nz) || 1;
+        nx /= nl;
+        nz /= nl;
+        this.vertices.push(
+          center[0] + cx * radius,
+          center[1] + y,
+          center[2] + cz * radius * squash,
+          nx,
+          ny / nl,
+          nz,
+          i / segments,
+          1 - r / (rows - 1),
+          layer,
+        );
+        this.vertices.push(tint[0], tint[1], tint[2], emissive);
+      }
+    }
+    const stride = segments + 1;
+    for (let r = 0; r < rows - 1; r++) {
+      for (let i = 0; i < segments; i++) {
+        const a = base + r * stride + i,
+          b = a + 1,
+          c = a + stride,
+          d = c + 1;
+        // Counter-clockwise seen from outside.
+        this.indices.push(a, c, b, b, c, d);
+      }
+    }
+    return this;
+  }
+
+  /** An ellipsoid: a ball stretched to the given radii along X, Y and Z. */
+  ellipsoid(center: V3, radii: V3, material: Material, segments = 20): this {
+    const rows = Math.max(6, Math.round(segments * 0.6));
+    const profile: [number, number][] = [];
+    for (let r = 0; r <= rows; r++) {
+      const t = -Math.PI / 2 + (r / rows) * Math.PI;
+      profile.push([Math.max(Math.cos(t), 0) * radii[0], Math.sin(t) * radii[1]]);
+    }
+    return this.revolve(center, profile, material, { segments, squash: radii[2] / radii[0] });
+  }
+
   build(): WorldMesh {
     return {
       vertices: new Float32Array(this.vertices),

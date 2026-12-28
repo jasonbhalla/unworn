@@ -23,6 +23,7 @@ import {
 import { ComposePass, EyePass, MAX_EYE_SAMPLES, PresentPass } from './compositor.js';
 import { FullscreenPass, RenderTarget, type GL } from './gl.js';
 import { Holograms } from './holograms.js';
+import { OutsideView, defaultOrbit, type OrbitCamera } from './outside-view.js';
 import { WorldRenderer } from './world-renderer.js';
 
 /** A rectangle of the canvas in pixels, origin at the bottom left. */
@@ -98,7 +99,11 @@ export class HeadsetView {
   private readonly appSlots = new Slots<AppFrame>(APP_SLOTS);
   private readonly videoSlots = new Slots<VideoFrame>(VIDEO_SLOTS);
   private readonly panelSlots = new Slots<PanelFrame>(PANEL_SLOTS);
+  private readonly outside: OutsideView;
   private bothEyes = false;
+
+  /** The camera of the outside view. Change its fields to move it. */
+  readonly orbit: OrbitCamera;
 
   constructor(
     private readonly gl: GL,
@@ -117,6 +122,9 @@ export class HeadsetView {
       wallNormal: [0, 0, 1],
       floor: a.floor,
     });
+
+    this.outside = new OutsideView(gl, world, this.worldRenderer, this.holograms);
+    this.orbit = defaultOrbit(world);
 
     const target = (width: number, height: number, depth: boolean) =>
       new RenderTarget(gl, width, height, 'srgb8', depth);
@@ -269,6 +277,7 @@ export class HeadsetView {
       for (const t of [...eye.eyeBuffers, ...eye.video, ...eye.panels]) t.dispose();
       eye.direct?.dispose();
     }
+    this.outside.dispose();
   }
 
   /** The field of view to draw the wearer's view with, widened to fill a viewport's shape. */
@@ -356,6 +365,28 @@ export class HeadsetView {
       blackLevel: profile.display.blackLevel,
     });
     gl.disable(gl.SCISSOR_TEST);
+  }
+
+  /**
+   * Draw the scene from outside: the room, the wearer in it, the headset's field
+   * of view and the path of the head. This is the simulator's view, not the headset's.
+   */
+  drawOutside(viewport: Viewport): void {
+    const h = this.headset;
+    const eye = this.eyes[0].geometry;
+    const texture = this.outside.render(
+      {
+        timeNs: h.nowNs,
+        worldFromHead: h.wearer.kinematics.worldFromHead,
+        headFromEye: eye.headFromEye,
+        fov: eye.lensFov,
+        contentTime: h.nowNs / 1e9,
+      },
+      this.orbit,
+      Math.max(2, Math.round(viewport.width)),
+      Math.max(2, Math.round(viewport.height)),
+    );
+    this.present(texture, viewport, 'color');
   }
 
   /** Draw the raw image on one eye's panel: what the lens will then bend. */

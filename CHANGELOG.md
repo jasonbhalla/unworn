@@ -11,6 +11,8 @@ versions will follow [Semantic Versioning](https://semver.org/) once there is a 
   rotational reprojection, lens distortion and chromatic aberration correction, low persistence,
   with exact measurement of registration error and frame ages. Runs and is tested without a browser
   or a GPU.
+- A view of the room from outside, with the wearer in it, the headset's field of view and the path
+  of the head.
 - Device profiles: a mixed-reality headset, a virtual-reality headset and see-through glasses.
 - The explorer: a page with a switch for every stage, live measurements, scripted head motion and
   slow motion.
