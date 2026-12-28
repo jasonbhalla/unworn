@@ -286,6 +286,9 @@ export class HeadsetPage {
       );
     } else if (event.method === 'Log.entryAdded') {
       const entry = p.entry ?? {};
+      // The browser asks every site for /favicon.ico by itself: a site without one has made
+      // no mistake, and its absence is not passed on as the page's error.
+      if (entry.source === 'network' && /\/favicon\.ico(\?|$)/.test(entry.url ?? '')) return;
       if (entry.level === 'error' || entry.level === 'warning') {
         this.record(entry.level, entry.url ? `${entry.text} (${entry.url})` : entry.text);
       }

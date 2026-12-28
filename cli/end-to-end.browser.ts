@@ -168,7 +168,9 @@ describe('a WebXR page on the simulated headset', () => {
   });
 
   it('passes on what the page reports', async () => {
-    page.newErrors();
+    // Nothing so far: the browser's own request for /favicon.ico, which this server does not
+    // have, is not the page's error.
+    expect(page.newErrors()).toEqual([]);
     await page.evaluate(
       'console.error("the app says no"), setTimeout(() => { throw new Error("late") }, 0), 1',
     );
@@ -177,6 +179,10 @@ describe('a WebXR page on the simulated headset', () => {
     expect(errors[0]).toBe('the app says no');
     expect(errors[1]).toContain('late');
     expect(page.newErrors()).toEqual([]);
+    // A file the page itself asked for and did not get is its error.
+    await page.evaluate('fetch("/not-there.json").catch(() => 0), 1');
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    expect(page.newErrors().join(' ')).toContain('not-there.json');
     expect(page.logs({ errorsOnly: true }).length).toBeGreaterThanOrEqual(2);
   });
 
