@@ -424,6 +424,9 @@ The mixed-reality headset has a depth sensor with each of its see-through camera
   (`tracking: 'vio'`) that pose carries the tracker's error.
 - The device prefers `'gpu-optimized'` and `'unsigned-short'`. Every usage and data format can be
   asked for.
+- Images are made only for frames in which the page reads depth. The two of a frame take about
+  1.5 ms on one desktop machine: three simulated seconds of the three.js example run in half a
+  second with depth sensing, and in a tenth without.
 - A depth texture is a [depth-buffer texture](#depth-buffer-textures), which is what three.js
   reads, unless Unworn is told to hand out the module's kind: `install({ depthTexture: 'raw' })`,
   `data-depth-texture="raw"` on the script tag, or `unworn open --depth-texture raw`.

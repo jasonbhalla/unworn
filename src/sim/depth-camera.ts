@@ -190,11 +190,7 @@ export class DepthFrame implements DepthImage {
 
   image(): Uint16Array {
     if (!this.whole) {
-      const out = new Uint16Array(this.width * this.height);
-      for (let j = 0; j < this.height; j++) {
-        for (let i = 0; i < this.width; i++) out[i + j * this.width] = this.texel(i, j);
-      }
-      this.whole = out;
+      this.whole = this.camera.readAll(this.worldFromCamera, this.fov, this.key);
       this.known.clear();
     }
     return this.whole;
@@ -209,11 +205,65 @@ export class DepthCamera {
   constructor(
     private readonly raycaster: WorldRaycaster,
     readonly model: DepthSensorModel,
-  ) {}
+  ) {
+    this.xs = new Float64Array(model.width);
+    this.ys = new Float64Array(model.height);
+    this.directions = new Float64Array(3 * model.width * model.height);
+    this.distances = new Float64Array(model.width * model.height);
+  }
 
   /** An exposure taken from `worldFromCamera` with the given field of view. */
   capture(worldFromCamera: Pose, fov: FovTangents, key: number): DepthFrame {
     return new DepthFrame(this, worldFromCamera, fov, key);
+  }
+
+  // Kept between calls of `readAll`: the rays of an image, and how far each one goes.
+  private readonly xs: Float64Array;
+  private readonly ys: Float64Array;
+  private readonly directions: Float64Array;
+  private readonly distances: Float64Array;
+
+  /**
+   * Every reading of an exposure, row by row from the bottom: the same numbers
+   * as `read` gives one at a time, worked out together, which is much faster.
+   */
+  readAll(worldFromCamera: Pose, fov: FovTangents, key: number): Uint16Array {
+    const m = this.model;
+    const { xs, ys, directions, distances } = this;
+    for (let i = 0; i < m.width; i++)
+      xs[i] = -fov.left + ((i + 0.5) / m.width) * (fov.left + fov.right);
+    for (let j = 0; j < m.height; j++)
+      ys[j] = -fov.down + ((j + 0.5) / m.height) * (fov.up + fov.down);
+    // The rays themselves are made as `read` makes them.
+    const d = this.direction;
+    for (let j = 0, k = 0; j < m.height; j++) {
+      for (let i = 0; i < m.width; i++, k += 3) {
+        quat.rotate(worldFromCamera.q, [xs[i], ys[j], -1], d);
+        directions[k] = d[0];
+        directions[k + 1] = d[1];
+        directions[k + 2] = d[2];
+      }
+    }
+    const q = worldFromCamera.q;
+    const far = m.maxRange * 2;
+    this.raycaster.castImage(
+      worldFromCamera.p,
+      quat.rotate(q, [1, 0, 0]),
+      quat.rotate(q, [0, 1, 0]),
+      quat.rotate(q, [0, 0, -1]),
+      xs,
+      ys,
+      directions,
+      far,
+      distances,
+    );
+    const out = new Uint16Array(m.width * m.height);
+    for (let j = 0, k = 0; j < m.height; j++) {
+      for (let i = 0; i < m.width; i++, k++) {
+        if (distances[k] < far) out[k] = depthReading(m, distances[k], i, j, key);
+      }
+    }
+    return out;
   }
 
   /** One reading: cast a ray through the middle of the reading's patch of the image. */

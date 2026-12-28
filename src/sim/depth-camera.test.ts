@@ -33,6 +33,33 @@ class CountingRaycaster extends WorldRaycaster {
   }
 }
 
+describe('a whole depth image', () => {
+  it('holds the readings that are worked out one at a time, exactly', () => {
+    const b = new MeshBuilder();
+    b.quad([0, 0, 0], [20, 0, 0], [0, 0, -20], { texture: 'planks' });
+    b.quad([0, 5, -3], [20, 0, 0], [0, 5, 0], { texture: 'plaster' });
+    b.box([0.4, 0.5, -1.6], [0.8, 1, 0.5], { texture: 'oak' });
+    b.box([-0.9, 1.4, -0.9], [0.1, 0.1, 0.1], { texture: 'oak' });
+    const camera = new DepthCamera(new WorldRaycaster(b.build()), model);
+    const lopsided: FovTangents = { left: 1.2, right: 0.8, up: 0.9, down: 1.1 };
+    for (const [yaw, pitch, key] of [
+      [0, 0, 1],
+      [0.7, -0.4, 2],
+      [-2.2, 0.3, 3],
+    ]) {
+      const worldFromCamera = pose.pose([0.1, 1.5, 0.2], quat.fromYawPitchRoll(yaw, pitch, 0.05));
+      const whole = camera.capture(worldFromCamera, lopsided, key).image();
+      const one = new Uint16Array(whole.length);
+      for (let j = 0; j < model.height; j++)
+        for (let i = 0; i < model.width; i++)
+          one[i + j * model.width] = camera.read(worldFromCamera, lopsided, i, j, key);
+      expect(whole).toEqual(one);
+      // Something was measured, and something was out of range.
+      expect(whole.filter((mm) => mm > 0).length).toBeGreaterThan(500);
+    }
+  });
+});
+
 describe('depth sensor noise', () => {
   it('is a fixed function of the reading and the exposure', () => {
     expect(hash32(1)).toBe(hash32(1));
@@ -153,7 +180,8 @@ describe('DepthCamera', () => {
     expect(rays.casts).toBe(before);
     const whole = frame.image();
     expect(whole.length).toBe(64 * 64);
-    expect(rays.casts).toBeLessThanOrEqual(64 * 64);
+    // The whole image is made in one go, not a ray at a time.
+    expect(rays.casts).toBe(before);
     expect(whole[10 + 64 * 20]).toBe(frame.texel(10, 20));
     // The same exposure read again is the same; another exposure has other noise.
     const again = new DepthCamera(rays, model).capture(pose.identity(), fov, 5);

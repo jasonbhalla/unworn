@@ -128,7 +128,7 @@ export class WorldRaycaster {
     const ix = 1 / dx,
       iy = 1 / dy,
       iz = 1 / dz;
-    const { boxes, nodes, corners, stack } = this;
+    const { boxes, nodes, stack } = this;
     let best = maxDistance;
     let bestTriangle = -1;
     let top = 0;
@@ -167,31 +167,7 @@ export class WorldRaycaster {
       const first = nodes[node * 4 + 2],
         end = first + nodes[node * 4 + 3];
       for (let t = first; t < end; t++) {
-        // Möller–Trumbore.
-        const p = t * 9;
-        const e1x = corners[p + 3] - corners[p],
-          e1y = corners[p + 4] - corners[p + 1],
-          e1z = corners[p + 5] - corners[p + 2];
-        const e2x = corners[p + 6] - corners[p],
-          e2y = corners[p + 7] - corners[p + 1],
-          e2z = corners[p + 8] - corners[p + 2];
-        const px = dy * e2z - dz * e2y,
-          py = dz * e2x - dx * e2z,
-          pz = dx * e2y - dy * e2x;
-        const det = e1x * px + e1y * py + e1z * pz;
-        if (det > -EPSILON && det < EPSILON) continue;
-        const inv = 1 / det;
-        const sx = ox - corners[p],
-          sy = oy - corners[p + 1],
-          sz = oz - corners[p + 2];
-        const u = (sx * px + sy * py + sz * pz) * inv;
-        if (u < 0 || u > 1) continue;
-        const qx = sy * e1z - sz * e1y,
-          qy = sz * e1x - sx * e1z,
-          qz = sx * e1y - sy * e1x;
-        const v = (dx * qx + dy * qy + dz * qz) * inv;
-        if (v < 0 || u + v > 1) continue;
-        const d = (e2x * qx + e2y * qy + e2z * qz) * inv;
+        const d = this.triangleDistance(t * 9, ox, oy, oz, dx, dy, dz);
         if (d > EPSILON && d < best) {
           best = d;
           bestTriangle = t;
@@ -204,6 +180,225 @@ export class WorldRaycaster {
       out.triangle = this.original[bestTriangle];
     }
     return true;
+  }
+
+  /**
+   * Where a ray meets the plane of the triangle stored at `p`, as a distance
+   * along the ray in units of its direction's length, if that point is inside
+   * the triangle; otherwise −1 (Möller–Trumbore). Used by `cast` and
+   * `castImage`, so that the two agree to the last bit.
+   */
+  private triangleDistance(
+    p: number,
+    ox: number,
+    oy: number,
+    oz: number,
+    dx: number,
+    dy: number,
+    dz: number,
+  ): number {
+    const corners = this.corners;
+    const e1x = corners[p + 3] - corners[p],
+      e1y = corners[p + 4] - corners[p + 1],
+      e1z = corners[p + 5] - corners[p + 2];
+    const e2x = corners[p + 6] - corners[p],
+      e2y = corners[p + 7] - corners[p + 1],
+      e2z = corners[p + 8] - corners[p + 2];
+    const px = dy * e2z - dz * e2y,
+      py = dz * e2x - dx * e2z,
+      pz = dx * e2y - dy * e2x;
+    const det = e1x * px + e1y * py + e1z * pz;
+    if (det > -EPSILON && det < EPSILON) return -1;
+    const inv = 1 / det;
+    const sx = ox - corners[p],
+      sy = oy - corners[p + 1],
+      sz = oz - corners[p + 2];
+    const u = (sx * px + sy * py + sz * pz) * inv;
+    if (u < 0 || u > 1) return -1;
+    const qx = sy * e1z - sz * e1y,
+      qy = sz * e1x - sx * e1z,
+      qz = sx * e1y - sy * e1x;
+    const v = (dx * qx + dy * qy + dz * qz) * inv;
+    if (v < 0 || u + v > 1) return -1;
+    return (e2x * qx + e2y * qy + e2z * qz) * inv;
+  }
+
+  /**
+   * `cast` for every ray of a pinhole image at once, far faster than a call
+   * for each. Cell (i, j) of the image looks from `origin` along
+   * `xs[i]`·right + `ys[j]`·up + forward, where `right`, `up` and `forward`
+   * are the camera's axes (unit vectors at right angles) and `xs`, `ys` rise
+   * in even steps. `directions` holds that direction for each cell, three
+   * numbers a cell, row by row: these are the rays that are cast.
+   *
+   * `out[i + j * xs.length]` becomes the distance of the nearest surface along
+   * the cell's ray, in units of the direction's length, or `maxDistance` where
+   * nothing is nearer than that: exactly what `cast` gives for the same ray.
+   *
+   * How: each triangle is drawn into the image, generously. Seen from the
+   * origin it covers the cells whose rays pass on the inner side of all three
+   * of its edges, which is three multiplications a cell to find out, over only
+   * the cells around the triangle. Cells that pass, with a margin for rounding,
+   * are candidates, and a candidate that could be nearer than what the cell has
+   * already is put through the very test `cast` uses, which decides. So the
+   * image only ever narrows down which triangles `cast` would have had to
+   * look at.
+   */
+  castImage(
+    origin: ArrayLike<number>,
+    right: ArrayLike<number>,
+    up: ArrayLike<number>,
+    forward: ArrayLike<number>,
+    xs: Float64Array,
+    ys: Float64Array,
+    directions: Float64Array,
+    maxDistance: number,
+    out: Float64Array,
+  ): void {
+    const w = xs.length,
+      h = ys.length;
+    out.fill(maxDistance, 0, w * h);
+    if (this.triangleCount === 0 || w === 0 || h === 0) return;
+    const ox = origin[0],
+      oy = origin[1],
+      oz = origin[2];
+    const x0 = xs[0],
+      y0 = ys[0];
+    const stepX = w > 1 ? (xs[w - 1] - x0) / (w - 1) : 1,
+      stepY = h > 1 ? (ys[h - 1] - y0) / (h - 1) : 1;
+    // The longest a ray of the image is across (x, y), plus one for its part along `forward`.
+    const reach =
+      1 + Math.max(Math.abs(x0), Math.abs(xs[w - 1])) + Math.max(Math.abs(y0), Math.abs(ys[h - 1]));
+    const corners = this.corners;
+    // The corners of one triangle in the camera's frame: across, up, and distance ahead.
+    const cx = [0, 0, 0],
+      cy = [0, 0, 0],
+      cd = [0, 0, 0];
+    // For each edge: the normal of the plane through the origin and the edge, and its margin.
+    const nx = [0, 0, 0],
+      ny = [0, 0, 0],
+      nd = [0, 0, 0],
+      margin = [0, 0, 0];
+    for (let t = 0; t < this.triangleCount; t++) {
+      const p = t * 9;
+      let ahead = 0;
+      for (let k = 0; k < 3; k++) {
+        const vx = corners[p + 3 * k] - ox,
+          vy = corners[p + 3 * k + 1] - oy,
+          vz = corners[p + 3 * k + 2] - oz;
+        cx[k] = vx * right[0] + vy * right[1] + vz * right[2];
+        cy[k] = vx * up[0] + vy * up[1] + vz * up[2];
+        cd[k] = vx * forward[0] + vy * forward[1] + vz * forward[2];
+        if (cd[k] >= EPSILON) ahead++;
+      }
+      // A hit is at least EPSILON ahead, and no point of a triangle is further ahead than its
+      // corners are.
+      if (ahead === 0) continue;
+
+      // The part of the image the triangle can be in: around its corners as the camera sees
+      // them, and, where it reaches behind the camera, around the points where its edges come
+      // through the plane just ahead of the camera.
+      let minU = Infinity,
+        maxU = -Infinity,
+        minV = Infinity,
+        maxV = -Infinity;
+      for (let k = 0; k < 3; k++) {
+        const b = (k + 1) % 3;
+        let u: number, v: number;
+        if (cd[k] >= EPSILON) {
+          u = cx[k] / cd[k];
+          v = cy[k] / cd[k];
+        } else if (cd[b] >= EPSILON) {
+          const along = (EPSILON - cd[k]) / (cd[b] - cd[k]);
+          u = (cx[k] + along * (cx[b] - cx[k])) / EPSILON;
+          v = (cy[k] + along * (cy[b] - cy[k])) / EPSILON;
+        } else {
+          continue;
+        }
+        if (u < minU) minU = u;
+        if (u > maxU) maxU = u;
+        if (v < minV) minV = v;
+        if (v > maxV) maxV = v;
+        // An edge that goes from ahead to behind comes through the plane as well.
+        if (cd[k] >= EPSILON && cd[b] < EPSILON) {
+          const along = (EPSILON - cd[k]) / (cd[b] - cd[k]);
+          u = (cx[k] + along * (cx[b] - cx[k])) / EPSILON;
+          v = (cy[k] + along * (cy[b] - cy[k])) / EPSILON;
+          if (u < minU) minU = u;
+          if (u > maxU) maxU = u;
+          if (v < minV) minV = v;
+          if (v > maxV) maxV = v;
+        }
+      }
+      // One cell more on every side, against rounding.
+      const i0 = Math.max(0, Math.ceil((minU - x0) / stepX) - 1),
+        i1 = Math.min(w - 1, Math.floor((maxU - x0) / stepX) + 1),
+        j0 = Math.max(0, Math.ceil((minV - y0) / stepY) - 1),
+        j1 = Math.min(h - 1, Math.floor((maxV - y0) / stepY) + 1);
+      if (!(i0 <= i1 && j0 <= j1)) continue;
+
+      // A ray (x, y, 1) passes an edge from a to b on the side given by the sign of its product
+      // with a × b.
+      for (let k = 0; k < 3; k++) {
+        const b = (k + 1) % 3;
+        nx[k] = cy[k] * cd[b] - cd[k] * cy[b];
+        ny[k] = cd[k] * cx[b] - cx[k] * cd[b];
+        nd[k] = cx[k] * cy[b] - cy[k] * cx[b];
+        // Far above what rounding can do to the product, far below a cell.
+        margin[k] =
+          1e-9 * reach * Math.hypot(cx[k], cy[k], cd[k]) * Math.hypot(cx[b], cy[b], cd[b]);
+      }
+      // The triangle's plane: n · point = offset. A ray meets it `offset / (n · ray)` ahead.
+      const ax = cx[1] - cx[0],
+        ay = cy[1] - cy[0],
+        ad = cd[1] - cd[0],
+        bx = cx[2] - cx[0],
+        by = cy[2] - cy[0],
+        bd = cd[2] - cd[0];
+      const px = ay * bd - ad * by,
+        py = ad * bx - ax * bd,
+        pd = ax * by - ay * bx;
+      const offset = px * cx[0] + py * cy[0] + pd * cd[0];
+      const steep = 1e-7 * reach * Math.hypot(px, py, pd);
+
+      for (let j = j0; j <= j1; j++) {
+        const y = ys[j];
+        const base0 = ny[0] * y + nd[0],
+          base1 = ny[1] * y + nd[1],
+          base2 = ny[2] * y + nd[2],
+          baseP = py * y + pd;
+        const row = j * w;
+        for (let i = i0; i <= i1; i++) {
+          const x = xs[i];
+          const s0 = nx[0] * x + base0,
+            s1 = nx[1] * x + base1,
+            s2 = nx[2] * x + base2;
+          const inside =
+            (s0 >= -margin[0] && s1 >= -margin[1] && s2 >= -margin[2]) ||
+            (s0 <= margin[0] && s1 <= margin[1] && s2 <= margin[2]);
+          if (!inside) continue;
+          const cell = row + i;
+          const best = out[cell];
+          // Not worth the test if the plane is plainly further off than what the cell has, or
+          // behind the camera. A ray nearly along the plane gets the test regardless.
+          const slope = px * x + baseP;
+          if (slope > steep || slope < -steep) {
+            const distance = offset / slope;
+            if (distance > best * (1 + 1e-6) + 1e-5 || distance < -1e-5) continue;
+          }
+          const d = this.triangleDistance(
+            p,
+            ox,
+            oy,
+            oz,
+            directions[3 * cell],
+            directions[3 * cell + 1],
+            directions[3 * cell + 2],
+          );
+          if (d > EPSILON && d < best) out[cell] = d;
+        }
+      }
+    }
   }
 
   /**
