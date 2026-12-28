@@ -127,8 +127,11 @@ the page. Everything outside the page reaches that same function:
 
 - `cli/chrome.ts` finds and starts Chrome with a temporary profile and speaks the DevTools
   protocol to it over a pipe (`cli/cdp.ts`); there is no browser-automation library.
-- `cli/page.ts` (`HeadsetPage`) opens a page, loads the built bundle into it before the page's own
-  scripts, and offers the commands, pictures and recordings as methods.
+- `cli/page.ts` (`HeadsetPage`) opens a page and loads the built bundle into it before the page's
+  own scripts. The commands, pictures and recordings it offers as methods are those of
+  `HeadsetControls` (`cli/controls.ts`), which needs only a way to run a script in the page and to
+  click it; `attach()` (`cli/attach.ts`) is the same class over a page that Playwright or
+  Puppeteer drives.
 - `cli/tools.ts` adds to the commands the ones that need the browser (open, enter the session,
   take a picture, record) and holds every description. The MCP server (`cli/mcp.ts`) and the
   command line (`cli/main.ts`) are two faces of that list.

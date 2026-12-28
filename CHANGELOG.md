@@ -77,6 +77,9 @@ versions will follow [Semantic Versioning](https://semver.org/) once there is a 
   parts of the headset off one at a time, moves the wearer's head so that each effect shows, and
   says what to look at, with the measured error beside it. It follows the device that is chosen,
   and on a narrow screen its card sits under the view.
+- `attach(page)`, exported by the package: the simulated headset in a page that Playwright or
+  Puppeteer already drives, with the same `enterXR()`, `command()`, `screenshot()` and recording
+  as `HeadsetPage`. Tested with playwright-core 1.66 and puppeteer-core 26.3 on Chrome.
 - `examples/test-a-webxr-app`: a project to copy, with a small WebXR app, tests that run it on the
   simulated headset with Node's own test runner, and a GitHub Actions workflow. `npm run
 test:example` runs it against the checkout, and continuous integration does so on Linux and

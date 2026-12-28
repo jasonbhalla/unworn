@@ -213,6 +213,11 @@ expect(await page.evaluate('app.state.switched')).toBe(1);
 await page.close();
 ```
 
+A suite that already drives a browser with Playwright or Puppeteer keeps its own page and attaches
+the headset to it: `const headset = await attach(page)` before the page is loaded, then the same
+`enterXR()`, `command()` and `screenshot()`
+([docs/driving.md](docs/driving.md#with-playwright-or-puppeteer)).
+
 `unworn mcp` serves the same commands to an agent as a
 [Model Context Protocol](https://modelcontextprotocol.io/) server:
 

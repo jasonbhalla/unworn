@@ -6,14 +6,16 @@ what the app showed, as pictures and as numbers. No headset, no changes to the p
 
 There are four ways in, and they offer the same commands:
 
-| Way in                                       | For                                                          |
-| -------------------------------------------- | ------------------------------------------------------------ |
-| [The `unworn` command](#the-command-line)    | a shell, a CI job, an agent that runs shell commands         |
-| [The MCP server](#the-mcp-server)            | an agent that uses tools through the Model Context Protocol  |
-| [`import … from 'unworn'`](#in-a-test-suite) | a test suite in Node (Vitest, Jest, `node:test`)             |
-| [`window.unworn` in the page](#in-the-page)  | a test that already drives a browser (Playwright, Puppeteer) |
+| Way in                                          | For                                                                  |
+| ----------------------------------------------- | -------------------------------------------------------------------- |
+| [The `unworn` command](#the-command-line)       | a shell, a CI job, an agent that runs shell commands                 |
+| [The MCP server](#the-mcp-server)               | an agent that uses tools through the Model Context Protocol          |
+| [`import … from 'unworn'`](#in-a-test-suite)    | a test suite in Node (Vitest, Jest, `node:test`)                     |
+| [`attach(page)`](#with-playwright-or-puppeteer) | a test that already drives a browser with Playwright or Puppeteer    |
+| [`window.unworn` in the page](#in-the-page)     | a page that loads the headset itself, with a script tag or a bundler |
 
-The first three need Chrome, Chromium or Edge on the machine, and Node 22.12 or newer. Nothing is
+The first three start a browser themselves and need Chrome, Chromium or Edge on the machine; all
+but the last need Node 22.12 or newer. Nothing is
 downloaded: the browser is found where it is installed (also one that Playwright or Puppeteer
 installed), or named with the environment variable `CHROME_PATH`. They are tested on macOS, Linux
 and Windows: the end-to-end tests run on Linux and Windows in continuous integration, where Chrome
@@ -333,10 +335,9 @@ calling them, pictures and errors.
 
 ## In the page
 
-A test that already has a browser can use the same commands from inside the page. Load
-`dist/unworn.js` before the page's own scripts (with Playwright,
-`await page.addInitScript({ path: 'dist/unworn.js' })` after setting `window.UNWORN_OPTIONS`), or
-put it in the page:
+A page can carry the headset itself and be driven from inside, with the same commands. (A test
+that drives a browser with Playwright or Puppeteer has `attach(page)` for this:
+[see below](#with-playwright-or-puppeteer).) Load `dist/unworn.js` before the page's own scripts:
 
 ```html
 <script src="unworn.js" data-clock="manual" data-device="mixed-reality"></script>
@@ -405,7 +406,7 @@ module is an ES module with type declarations, has no dependencies, and starts t
 Chromium or Edge that is installed, over the Chrome DevTools Protocol. On a machine with no
 graphics card, pass `renderScale: 0.25` ([see above](#on-a-machine-with-no-graphics-card)).
 
-The same simulated headset can also be put into a page that another tool drives:
+The same simulated headset can also be loaded by the page itself:
 `import { install } from 'unworn/browser'`, or the script `unworn/unworn.js`
 ([In the page](#in-the-page)).
 
@@ -416,6 +417,47 @@ GitHub and keeps the pictures of what the wearer saw.
 The end-to-end tests of this repository use the class the same way:
 [`cli/end-to-end.browser.ts`](../cli/end-to-end.browser.ts) opens a small WebXR page, turns the
 head, clicks, and checks the colours in the pictures.
+
+## With Playwright or Puppeteer
+
+A test suite that already drives a browser keeps its browser, its page and its ways: `attach(page)`
+puts the simulated headset into the pages that `page` loads from then on, and returns the means to
+drive it.
+
+```ts
+import { chromium } from 'playwright';
+import { attach } from 'unworn';
+
+const browser = await chromium.launch();
+const page = await browser.newPage();
+const headset = await attach(page, { device: 'virtual-reality' }); // before the page is loaded
+await page.goto('http://localhost:5173/');
+
+await headset.enterXR(); // clicks the page's own XR button
+await headset.command('look', { yaw: 30 });
+const picture = await headset.screenshot(); // what the wearer sees: { data: PNG bytes, width, height }
+await headset.command('click', { pixel: [480, 520] });
+
+await page.evaluate(() => app.state.switched); // the page is Playwright's as before
+```
+
+With Puppeteer it is the same but for the first lines (`puppeteer.launch()`, `browser.newPage()`).
+`attach()` takes the options of `HeadsetPage.open()` that are about the headset (`device`,
+`tracking`, `features`, `clock`, `seed`, `renderScale`, `depthTexture`), and `overlay: true` to
+watch in a browser with a window. What it returns has `command()`, `enterXR()`, `exitXR()`,
+`screenshot()`, `startRecording()`, `stopRecording()` and `presenting()`, as `HeadsetPage` has; the
+page's console, its errors and its own screenshots stay with the driver. Call it before the page is
+loaded, since a page asks for `navigator.xr` as it starts; a command sent to a page that was
+loaded earlier says so.
+
+The page needs WebGL 2. Where the browser has no graphics card (continuous integration), Chrome
+draws WebGL in software only when it is started with `--enable-unsafe-swiftshader`
+(`chromium.launch({ args: ['--enable-unsafe-swiftshader'] })`), which `HeadsetPage` and the
+`unworn` command do themselves.
+
+[`cli/attach.browser.ts`](../cli/attach.browser.ts) runs the same steps with both libraries
+(playwright-core 1.66 and puppeteer-core 26.3, with Chrome); other browsers that Playwright starts
+have not been tried.
 
 ## What is simulated, and what is not
 
