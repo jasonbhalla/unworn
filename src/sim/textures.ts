@@ -510,31 +510,51 @@ export const TEXTURE_NAMES = [
 
 export type TextureName = (typeof TEXTURE_NAMES)[number];
 
-/** Paint every texture layer. Takes a few hundred milliseconds. */
-export function generateTextures(seed = 1): TextureSet {
+/** Paint one texture layer: an RGBA8 image, sRGB-encoded, row-major, top row first. */
+export function paintTexture(name: TextureName, seed = 1): Uint8Array {
   const s = (label: string) => new Rng(seed).fork(label).uint32();
-  const painters: Record<TextureName, () => Painter> = {
-    planks: () => planks(s('planks')),
-    plaster: () => plaster(s('plaster'), '#e8e2d6'),
-    ceiling: () => plaster(s('ceiling'), '#ece9e3'),
-    rug: () => rug(s('rug')),
-    fabric: () => fabric(s('fabric'), '#b8873a'),
-    walnut: () => wood(s('walnut'), '#6b4a34'),
-    oak: () => wood(s('oak'), '#c79f6f'),
-    books: () => books(s('books')),
-    posterShapes: () => posterShapes(s('posterShapes')),
-    posterMap: () => posterMap(s('posterMap')),
-    checkerboard: () => checkerboard(),
-    windowView: () => windowView(s('windowView')),
-    metal: () => metal(s('metal'), '#3a3d42'),
-    leaves: () => leaves(s('leaves')),
-    screen: () => screen(s('screen')),
-    ceramic: () => flat('#e9e6df', s('ceramic')),
-  };
+  switch (name) {
+    case 'planks':
+      return planks(s('planks')).toBytes();
+    case 'plaster':
+      return plaster(s('plaster'), '#e8e2d6').toBytes();
+    case 'ceiling':
+      return plaster(s('ceiling'), '#ece9e3').toBytes();
+    case 'rug':
+      return rug(s('rug')).toBytes();
+    case 'fabric':
+      return fabric(s('fabric'), '#b8873a').toBytes();
+    case 'walnut':
+      return wood(s('walnut'), '#6b4a34').toBytes();
+    case 'oak':
+      return wood(s('oak'), '#c79f6f').toBytes();
+    case 'books':
+      return books(s('books')).toBytes();
+    case 'posterShapes':
+      return posterShapes(s('posterShapes')).toBytes();
+    case 'posterMap':
+      return posterMap(s('posterMap')).toBytes();
+    case 'checkerboard':
+      return checkerboard().toBytes();
+    case 'windowView':
+      return windowView(s('windowView')).toBytes();
+    case 'metal':
+      return metal(s('metal'), '#3a3d42').toBytes();
+    case 'leaves':
+      return leaves(s('leaves')).toBytes();
+    case 'screen':
+      return screen(s('screen')).toBytes();
+    case 'ceramic':
+      return flat('#e9e6df', s('ceramic')).toBytes();
+  }
+}
+
+/** Paint every texture layer. Takes most of a second, so do it only when the images are needed. */
+export function generateTextures(seed = 1): TextureSet {
   return {
     size: TEXTURE_SIZE,
     names: [...TEXTURE_NAMES],
-    layers: TEXTURE_NAMES.map((name) => painters[name]().toBytes()),
+    layers: TEXTURE_NAMES.map((name) => paintTexture(name, seed)),
   };
 }
 

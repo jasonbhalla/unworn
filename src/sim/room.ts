@@ -9,7 +9,7 @@
  */
 
 import { MeshBuilder, type Material, type World, type WorldPlane } from './world.js';
-import { generateTextures, hex } from './textures.js';
+import { generateTextures, hex, type TextureSet } from './textures.js';
 
 const W = 5.0; // x
 const D = 4.2; // z
@@ -318,10 +318,15 @@ export function createLivingRoom(seed = 1): World {
     },
   ];
 
+  // Painting the textures is the slow part of making a room, and only drawing needs
+  // them, so it waits until something asks.
+  let textures: TextureSet | null = null;
   return {
     name: 'living room',
     mesh: m.build(),
-    textures: generateTextures(seed),
+    get textures() {
+      return (textures ??= generateTextures(seed));
+    },
     sun: { direction: normalize([-1, -0.78, -0.22]), color: [5.2, 4.7, 4.0] },
     ambient: { sky: [0.5, 0.56, 0.66], ground: [0.3, 0.25, 0.2] },
     lamps: [

@@ -51,7 +51,8 @@ export interface WorldPlane {
 export interface World {
   name: string;
   mesh: WorldMesh;
-  textures: TextureSet;
+  /** The images for the mesh's surfaces. May be painted on first use: read it only to draw. */
+  readonly textures: TextureSet;
   /** Sunlight: the direction the light travels (unit vector) and its linear RGB intensity. */
   sun: { direction: [number, number, number]; color: [number, number, number] };
   /** Ambient light from above and from below (bounce off the floor). */

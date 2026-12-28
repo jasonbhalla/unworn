@@ -5,7 +5,7 @@ import { Wearer } from './wearer.js';
 import { createLivingRoom } from './room.js';
 import { MeshBuilder, VERTEX_STRIDE } from './world.js';
 import { createAvatar } from './avatar.js';
-import { generateTextures, TEXTURE_NAMES } from './textures.js';
+import { paintTexture, TEXTURE_NAMES } from './textures.js';
 
 describe('Scheduler', () => {
   it('runs tasks in order of time, then priority, then insertion', () => {
@@ -232,6 +232,13 @@ describe('world', () => {
     expect(body.vertices.every(Number.isFinite) && head.vertices.every(Number.isFinite)).toBe(true);
   });
 
+  it('paints a room’s textures only when they are asked for', () => {
+    const started = performance.now();
+    for (let i = 0; i < 20; i++) createLivingRoom(i);
+    // Twenty rooms with their textures would take many seconds.
+    expect(performance.now() - started).toBeLessThan(1500);
+  });
+
   it('builds the living room with valid geometry', () => {
     const room = createLivingRoom();
     const { vertices, indices } = room.mesh;
@@ -252,7 +259,7 @@ describe('world', () => {
 
   it('paints shapes, not a flood, on the print', () => {
     // A triangle wound the other way once filled everything outside itself.
-    const layer = generateTextures(1).layers[TEXTURE_NAMES.indexOf('posterShapes')];
+    const layer = paintTexture('posterShapes', 1);
     const colors = new Map<number, number>();
     for (let i = 0; i < layer.length; i += 4) {
       const key = ((layer[i] >> 5) << 6) | ((layer[i + 1] >> 5) << 3) | (layer[i + 2] >> 5);
@@ -265,13 +272,14 @@ describe('world', () => {
   });
 
   it('paints the same textures from the same seed', () => {
-    const a = generateTextures(4),
-      b = generateTextures(4),
-      c = generateTextures(5);
+    const room = createLivingRoom(4);
+    const a = room.textures;
+    expect(room.textures).toBe(a);
     expect(a.layers.length).toBe(TEXTURE_NAMES.length);
+    expect(a.layers.every((layer) => layer.length === a.size * a.size * 4)).toBe(true);
     const rug = TEXTURE_NAMES.indexOf('rug');
-    expect(a.layers[rug]).toEqual(b.layers[rug]);
-    expect(a.layers[rug]).not.toEqual(c.layers[rug]);
+    expect(a.layers[rug]).toEqual(paintTexture('rug', 4));
+    expect(a.layers[rug]).not.toEqual(paintTexture('rug', 5));
     // Every layer has contrast for the cameras to track.
     a.layers.forEach((layer, n) => {
       let lo = 255,
