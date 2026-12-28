@@ -1,0 +1,49 @@
+name: Demo site
+
+# Builds the explorer and the examples as static files and publishes them with
+# GitHub Pages. It is started by hand (Actions, "Demo site", "Run workflow"),
+# and works once the repository has Pages switched on with "GitHub Actions" as
+# its source (Settings, Pages).
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Build the site
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run build
+      # Beside the pages: the single file that puts Unworn on any page with one
+      # script tag, and the summary for language models.
+      - run: cp dist/unworn.js llms.txt dist/site/
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: dist/site
+
+  deploy:
+    name: Publish it
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v5
