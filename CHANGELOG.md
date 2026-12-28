@@ -63,8 +63,9 @@ versions will follow [Semantic Versioning](https://semver.org/) once there is a 
   says what to look at, with the measured error beside it. It follows the device that is chosen,
   and on a narrow screen its card sits under the view.
 - `docs/architecture.md`: a map of the code, and where each kind of change goes.
-- The checks and the browser tests run on macOS and Windows in continuous integration, beside
-  Linux.
+- The checks and the browser tests run on Windows in continuous integration, beside Linux. Two
+  faults that the first Windows run found are fixed: the command-line tool could not say which
+  sessions were open there, and two tests assumed `/` in paths.
 - Driving the headset from outside the page. One set of commands (`src/control/`: `look`,
   `look_at`, `walk`, `point`, `reach`, `click`, `press`, `thumbstick`, `shake_head`, `wait`,
   `status`, `set_stages` and more, each with a JSON Schema for its arguments) is offered three

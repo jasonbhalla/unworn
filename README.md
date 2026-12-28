@@ -246,8 +246,8 @@ What makes it fit for tests and agents:
   was given for it.
 - **Pictures from three places**: through the lens, the app's own frame, and the room from outside.
 
-It needs Node 22.12 or newer and Chrome, Chromium or Edge; it downloads nothing and has no
-dependencies. [docs/driving.md](docs/driving.md) has every command, the MCP details and the ways to
+It needs Node 22.12 or newer and Chrome, Chromium or Edge, on macOS, Linux or Windows; it
+downloads nothing and has no dependencies. [docs/driving.md](docs/driving.md) has every command, the MCP details and the ways to
 use it from an existing browser test. The tests behind this section run a real browser
 ([`cli/end-to-end.browser.ts`](cli/end-to-end.browser.ts), `npm run test:browser`).
 

@@ -15,7 +15,9 @@ There are four ways in, and they offer the same commands:
 
 The first three need Chrome, Chromium or Edge on the machine, and Node 22.12 or newer. Nothing is
 downloaded: the browser is found where it is installed (also one that Playwright or Puppeteer
-installed), or named with the environment variable `CHROME_PATH`.
+installed), or named with the environment variable `CHROME_PATH`. They are tested on macOS, Linux
+and Windows: the end-to-end tests run on Linux and Windows in continuous integration, where Chrome
+draws in software, and on macOS with a graphics card during development.
 
 Until the first release on npm, install it from the repository, into the project whose page you
 want to run:
