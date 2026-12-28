@@ -322,17 +322,33 @@ export interface RuntimeSessionInfo {
 /** A finished frame: what the page drew, and where. */
 export interface RuntimeSubmission {
   /**
-   * The canvas that holds the image (an `HTMLCanvasElement` or `OffscreenCanvas` in a browser). The
-   * views are drawn into its drawing buffer side by side, each in its own viewport.
+   * The canvas that holds the frame (an `HTMLCanvasElement` or `OffscreenCanvas` in a browser).
+   * The frame lies at the bottom-left corner of its drawing buffer, the views side by side, each
+   * in its own viewport. Its colour is as the page drew it (sRGB-encoded, as on a canvas) and
+   * premultiplied by alpha.
    */
   canvas: unknown;
-  /** Width of the drawing buffer in pixels. */
+  /** Width of the frame in pixels. */
   framebufferWidth: number;
-  /** Height of the drawing buffer in pixels. */
+  /** Height of the frame in pixels. */
   framebufferHeight: number;
   /**
-   * The rectangle each view was drawn into, in pixels of this drawing buffer (origin bottom-left),
-   * in the order of `views()`. These already include the page's framebuffer scale factor and any
+   * Size of the canvas's drawing buffer in pixels, when the layer says so. It is the frame's size
+   * unless the canvas holds more than the frame. Absent: the frame's size.
+   */
+  canvasWidth?: number;
+  canvasHeight?: number;
+  /**
+   * Where the frame's alpha is, when the canvas's own alpha channel cannot hold it (its context
+   * was created with `alpha: false` or `premultipliedAlpha: false`): a rectangle of the canvas, in
+   * pixels (origin bottom-left) and as large as the frame, that holds a second copy of the frame
+   * whose grey level is the alpha. The canvas itself is then opaque everywhere. Absent or null:
+   * the alpha is the canvas's own.
+   */
+  alphaRegion?: RuntimeViewport | null;
+  /**
+   * The rectangle each view was drawn into, in pixels of the frame (origin bottom-left), in the
+   * order of `views()`. These already include the page's framebuffer scale factor and any
    * viewport scale it asked for, so read the image from these and not from `RuntimeView.viewport`.
    */
   viewports: readonly RuntimeViewport[];
@@ -438,8 +454,22 @@ export interface XRRuntime {
   ): void;
 
   /**
+   * Whether the runtime will read the picture of `frame` when it is submitted. Asked from inside
+   * `hooks.onFrame`, after the page's callbacks return. Optional: without it every frame's
+   * picture is put in the canvas. A runtime that looks at only some of the pictures answers
+   * false for the others, which spares the page's WebGL context the copy; `submit()` is called
+   * all the same, and the canvas then does not hold that frame.
+   */
+  keepsPicture?(frame: RuntimeFrame): boolean;
+
+  /**
    * The page has drawn `frame`. Called from inside `hooks.onFrame`, after the page's callbacks
    * return, and only for frames in which at least one callback ran.
+   *
+   * Take the picture out of `submission.canvas` before returning (draw it, or upload it as a
+   * texture): the canvas is the page's, the next frame is written over it, and only during this
+   * call does the layer see to it that the browser can copy it whatever the page has done to its
+   * WebGL state.
    */
   submit(frame: RuntimeFrame, submission: RuntimeSubmission): void;
 

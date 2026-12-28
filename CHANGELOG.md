@@ -7,6 +7,18 @@ versions will follow [Semantic Versioning](https://semver.org/) once there is a 
 
 ### Changed
 
+- `XRWebGLLayer` has a framebuffer of its own in an immersive session on a WebGL 2 context, where
+  it drew into the page's canvas (`layer.framebuffer` was `null`). It has the alpha, depth, stencil
+  and antialiasing the layer was made with, whatever the canvas has; it starts every frame cleared
+  and can be drawn to only while a frame's callbacks run. Two things change for pages: in AR, a
+  canvas created with `alpha: false` (three.js's `WebGLRenderer` without `alpha: true`,
+  `new pc.Application(canvas)` of PlayCanvas) no longer hides the room; and a page that draws its
+  frame to the default framebuffer and not to `baseLayer.framebuffer` shows nothing on the
+  headset. A WebGL 1 context keeps the canvas as the framebuffer. See "The framebuffer of a layer"
+  in `docs/webxr.md`.
+- `RuntimeSubmission` has optional `canvasWidth`, `canvasHeight` and `alphaRegion`, and `XRRuntime`
+  an optional `keepsPicture(frame)`. A runtime of your own must read the frame's alpha from
+  `alphaRegion` when it is given, and take the picture inside `submit()`.
 - `click`, `point` and `look_eyes` with a pixel in the black part of the picture, outside what the
   lens shows, say so in a `note`. They aimed along it without a word before.
 - The commands take and give points in the reference space the page asks the viewer's pose in
@@ -23,8 +35,8 @@ versions will follow [Semantic Versioning](https://semver.org/) once there is a 
   it used to go to one session, `default`, shared by every command of the user. `--session` and
   `UNWORN_SESSION` name a session as before. A command that finds no page says which sessions
   have one, and a session that is closed removes its log.
-- The canvas of an immersive session is cleared before each animation frame (colour, depth and
-  stencil), as a device's own framebuffer is. The page's WebGL state is left as it was.
+- The framebuffer of an immersive session's layer (on a WebGL 1 context, its canvas) starts each
+  animation frame cleared (colour, depth and stencil). The page's WebGL state is left as it was.
 - Node 22.12 or newer is required (was 20.19).
 - `unworn.snapshot()` in the page is now `unworn.screenshot(options)`, with a choice of view, eye,
   width and format.
@@ -142,7 +154,8 @@ test:example` runs it against the checkout, and continuous integration does so o
   controllers, picking, teleporting, hit test, depth in script and as a texture). Its README lists
   what does not work with each. A job of the continuous integration runs them.
 - A console warning when an `XRWebGLLayer` with alpha is made on a canvas without an alpha channel
-  in an `'alpha-blend'` session: the room is hidden here and would be seen in a browser.
+  in an `'alpha-blend'` session: the room is hidden here and would be seen in a browser. Only on a
+  WebGL 1 context: on WebGL 2 the room is seen.
 - Recording a run: `record_start` and `record_stop` (command line, MCP server), and
   `startRecording()` / `stopRecording()` in the library and in the page, give a video of the
   wearer's view, the app's frame or the room from outside. Frames are taken in simulated time, so

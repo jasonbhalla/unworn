@@ -22,6 +22,7 @@ import type {
 import type { XRHitTestSource, XRTransientInputHitTestSource } from './hit-test.js';
 import type { XRInputSource, XRInputSourceArray } from './input.js';
 import type { XRWebGLLayer } from './layer.js';
+import type { LayerBuffers } from './layer-buffers.js';
 import type { XRRenderState, XRSession } from './session.js';
 import type { XRReferenceSpace, XRReferenceSpaceType, XRSpace } from './space.js';
 
@@ -166,13 +167,21 @@ export interface SessionState {
   hitTestSources: Set<XRHitTestSource>;
   transientHitTestSources: Set<XRTransientInputHitTestSource>;
   /**
-   * For each canvas a layer resized: the size to put back when the session ends, and the size we
-   * gave it (to tell our own resizing from the page's).
+   * For each canvas a layer resized: the size to put back when the session ends, the size we
+   * gave it (to tell our own resizing from the page's), and its context.
    */
   canvasSizes: Map<
     CanvasLike,
-    { width: number; height: number; ours: { width: number; height: number } }
+    {
+      width: number;
+      height: number;
+      ours: { width: number; height: number };
+      /** The canvas's context when it is a real WebGL 2 one: resizing takes some care of it. */
+      gl: WebGL2RenderingContext | null;
+    }
   >;
+  /** The framebuffers this session's layers made in the page's WebGL contexts, to free at its end. */
+  layerBuffers: Set<LayerBuffers>;
   /** Depth sensing, when `'depth-sensing'` was granted, else null. */
   depth: DepthState | null;
   /** The DOM overlay type when `'dom-overlay'` was granted, else null. */

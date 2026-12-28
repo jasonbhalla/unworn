@@ -1,11 +1,25 @@
 /**
  * `XRLayer` and `XRWebGLLayer`: what a page draws a session's frames into.
  *
- * A real device hands the page a framebuffer of its own. The emulated one cannot, so the layer
- * uses the page's own canvas instead: `framebuffer` is `null`, which in WebGL means the canvas's
- * drawing buffer, and for an immersive session the canvas is resized to hold every view side by
- * side. The session puts the canvas's size back when it ends. As a device's framebuffer would be,
- * the drawing buffer is cleared before each animation frame of an immersive session.
+ * In an immersive session on a WebGL 2 context the layer has a framebuffer of its own, as on a
+ * device (WebXR Device API, "opaque framebuffer"): `layer.framebuffer` is a `WebGLFramebuffer`
+ * with the alpha, depth, stencil and antialiasing the layer asked for, whatever the canvas has. It
+ * starts every frame cleared, and it can be drawn to only while the frame's callbacks run. What a
+ * page draws anywhere else, the canvas included, does not reach the device. `layer-buffers.ts`
+ * holds the WebGL side of this.
+ *
+ * The emulated device takes each frame from the page's canvas, so when a frame's callbacks have
+ * returned the layer copies its framebuffer there, and for the length of the session the canvas
+ * has the framebuffer's size (twice its height when the frame's alpha has to travel beside the
+ * colour). The session puts the canvas's size back when it ends.
+ *
+ * Two cases keep the canvas itself as the framebuffer, with `framebuffer` `null`:
+ *
+ * - an inline session, as the specification says;
+ * - an immersive session on a WebGL 1 context (or on a stand-in for a context that has no WebGL
+ *   calls). The canvas is then cleared before each frame as the framebuffer would be, but it has
+ *   the canvas's own alpha, depth, stencil and antialiasing, and a page that draws to the default
+ *   framebuffer is drawing into its frame.
  */
 
 import {
@@ -19,6 +33,8 @@ import {
   toFiniteNumber,
 } from './internal.js';
 import type { ConstructKey } from './internal.js';
+import { LayerBuffers, resizeCanvas } from './layer-buffers.js';
+import type { FrameAlpha } from './layer-buffers.js';
 import { XRView, XRViewport } from './pose.js';
 import type { RuntimeViewport, XRImmersiveSessionMode } from './runtime.js';
 import type { XRSession } from './session.js';
@@ -51,7 +67,12 @@ export interface XRWebGLContextLike {
   readonly drawingBufferWidth?: number;
   readonly drawingBufferHeight?: number;
   isContextLost?(): boolean;
-  getContextAttributes?(): { antialias?: boolean; alpha?: boolean; xrCompatible?: boolean } | null;
+  getContextAttributes?(): {
+    antialias?: boolean;
+    alpha?: boolean;
+    premultipliedAlpha?: boolean;
+    xrCompatible?: boolean;
+  } | null;
 }
 
 // WebGL constants, by the names the WebGL 1 and 2 specifications give them. Each is typed by its
@@ -101,6 +122,11 @@ export function isWebGL2(context: object): boolean {
   return typeof (context as { texImage3D?: unknown }).texImage3D === 'function';
 }
 
+/** The context as a WebGL 2 one, or null when it is not one. */
+function webgl2Of(context: object): WebGL2RenderingContext | null {
+  return isWebGL2(context) ? (context as WebGL2RenderingContext) : null;
+}
+
 /** Smallest and largest framebuffer scale factor accepted; requests outside are clamped. */
 const MIN_FRAMEBUFFER_SCALE = 0.05;
 const MAX_FRAMEBUFFER_SCALE = 4;
@@ -121,10 +147,10 @@ const warnedOpaque = new WeakSet<object>();
 
 /**
  * WebXR Device API, "XRWebGLLayerInit": a layer made with `alpha` (the default) has a framebuffer
- * with an alpha channel, whatever the canvas has. Here the framebuffer is the canvas, so on a
- * canvas made with `alpha: false` nothing the page leaves clear is see-through, and in a session
- * whose blend mode is `'alpha-blend'` the real world is hidden where a browser would show it.
- * The page is told so in the console, once for each context.
+ * with an alpha channel, whatever the canvas has. Where the canvas is the framebuffer (an
+ * immersive session on a WebGL 1 context), a canvas made with `alpha: false` leaves nothing
+ * see-through, and in a session whose blend mode is `'alpha-blend'` the real world is hidden
+ * where a browser would show it. The page is told so in the console, once for each context.
  */
 function warnIfCanvasHidesTheWorld(
   session: SessionState,
@@ -137,10 +163,10 @@ function warnIfCanvasHidesTheWorld(
   if (blend !== 'alpha-blend' || warnedOpaque.has(context)) return;
   warnedOpaque.add(context);
   console.warn(
-    'Unworn: this XRWebGLLayer draws into a canvas whose WebGL context was created with ' +
+    'Unworn: this XRWebGLLayer draws into the canvas of a WebGL 1 context that was created with ' +
       'alpha: false, so the real world is hidden behind it here. In a browser the layer has an ' +
-      'alpha channel of its own. Create the context with alpha: true to see the room on the ' +
-      'simulated headset.',
+      'alpha channel of its own. Use a WebGL 2 context, or create this one with alpha: true, to ' +
+      'see the room on the simulated headset.',
   );
 }
 
@@ -157,6 +183,11 @@ defineInterface(XRLayer, 'XRLayer');
 interface WebGLLayerState {
   session: SessionState;
   context: XRWebGLContextLike;
+  /** The layer's own framebuffer; null where the canvas is the framebuffer. */
+  buffers: LayerBuffers | null;
+  /** How the alpha of a frame drawn into `buffers` travels in the canvas. */
+  alpha: FrameAlpha;
+  /** Whether the canvas is antialiased, for a layer whose framebuffer is the canvas. */
   antialias: boolean;
   ignoreDepthValues: boolean;
   /** False for an inline session, whose image is simply the page's canvas. */
@@ -181,7 +212,8 @@ export class XRWebGLLayer extends XRLayer {
 
   /**
    * WebXR Device API, "XRWebGLLayer constructor". Fails with `InvalidStateError` when the session
-   * has ended or the context is lost.
+   * has ended or the context is lost, and with `OperationError` when the context cannot give the
+   * framebuffer.
    */
   constructor(session: XRSession, context: XRWebGLContextLike, layerInit?: XRWebGLLayerInit) {
     requireArguments(arguments.length, 2, 'XRWebGLLayer constructor');
@@ -215,27 +247,58 @@ export class XRWebGLLayer extends XRLayer {
         'XRWebGLLayer: the WebGL context is not XR compatible. Call makeXRCompatible() or create it with { xrCompatible: true }.',
       );
     }
-    const antialiasRequested = init.antialias === undefined ? true : Boolean(init.antialias);
-    this[STATE] = {
+    const asked = {
+      antialias: init.antialias === undefined ? true : Boolean(init.antialias),
+      depth: init.depth === undefined ? true : Boolean(init.depth),
+      stencil: Boolean(init.stencil),
+      alpha: init.alpha === undefined ? true : Boolean(init.alpha),
+    };
+    const attributes = context.getContextAttributes?.() ?? null;
+    const ownFramebuffer = sessionState.immersive && isWebGL2(context);
+    const state: WebGLLayerState = {
       session: sessionState,
       context,
-      // The framebuffer is the canvas, so it is antialiased exactly when the context is.
-      antialias: context.getContextAttributes?.()?.antialias ?? antialiasRequested,
+      buffers: null,
+      alpha: ownFramebuffer ? frameAlpha(sessionState, attributes, asked.alpha) : 'kept',
+      // Where the framebuffer is the canvas, it is antialiased exactly when the context is.
+      antialias: attributes?.antialias ?? asked.antialias,
       // The emulated compositor takes the colour image only.
       ignoreDepthValues: true,
       compositionEnabled: sessionState.immersive,
       scale: Math.min(MAX_FRAMEBUFFER_SCALE, Math.max(MIN_FRAMEBUFFER_SCALE, requestedScale)),
       viewports: [],
     };
-    if (sessionState.immersive) {
-      fitLayerCanvas(this);
+    this[STATE] = state;
+    if (!sessionState.immersive) return;
+    fitLayerCanvas(this);
+    if (!ownFramebuffer) {
       warnIfCanvasHidesTheWorld(sessionState, context, init);
+      return;
     }
+    const size = frameSize(state);
+    try {
+      state.buffers = new LayerBuffers(
+        context as unknown as WebGL2RenderingContext,
+        size.width,
+        size.height,
+        asked,
+      );
+    } catch (error) {
+      throw domError(
+        'OperationError',
+        `XRWebGLLayer: ${error instanceof Error ? error.message : String(error)}.`,
+      );
+    }
+    sessionState.layerBuffers.add(state.buffers);
   }
 
-  /** Whether the framebuffer is antialiased. */
+  /**
+   * Whether the framebuffer is antialiased: the layer's own is unless the layer was made with
+   * `antialias: false`; a canvas is when its context is.
+   */
   get antialias(): boolean {
-    return this[STATE].antialias;
+    const state = this[STATE];
+    return state.buffers ? state.buffers.samples > 0 : state.antialias;
   }
 
   /** True: the emulated compositor does not read the depth buffer. */
@@ -253,19 +316,20 @@ export class XRWebGLLayer extends XRLayer {
   }
 
   /**
-   * The framebuffer to draw into. Always `null`: bind it and WebGL draws into the canvas, which is
-   * where the emulated device takes the image from.
+   * The framebuffer to draw into. In an immersive session on a WebGL 2 context, the layer's own:
+   * complete while the frame's `requestAnimationFrame` callbacks run and incomplete outside them.
+   * Otherwise `null`, which in WebGL means the canvas's drawing buffer.
    */
-  get framebuffer(): null {
-    return null;
+  get framebuffer(): WebGLFramebuffer | null {
+    return this[STATE].buffers?.framebuffer ?? null;
   }
 
-  /** Width of the framebuffer (the canvas's drawing buffer), pixels. */
+  /** Width of the framebuffer, pixels. */
   get framebufferWidth(): number {
     return layerFramebufferSize(this).width;
   }
 
-  /** Height of the framebuffer (the canvas's drawing buffer), pixels. */
+  /** Height of the framebuffer, pixels. */
   get framebufferHeight(): number {
     return layerFramebufferSize(this).height;
   }
@@ -337,18 +401,19 @@ defineInterface(XRWebGLLayer, 'XRWebGLLayer');
 /**
  * WebXR Device API, "XRWebGLLayer": the buffers of an opaque framebuffer are cleared before each
  * XR animation frame, whatever the context's `preserveDrawingBuffer`: colour to transparent black,
- * depth to 1, stencil to 0. Here the framebuffer is the canvas's drawing buffer, so that is what
- * is cleared. Renderers count on it: one that hides virtual things behind real ones may draw the
- * real depth first and never clear.
+ * depth to 1, stencil to 0. Renderers count on it: one that hides virtual things behind real ones
+ * may draw the real depth first and never clear. This does it where the framebuffer is the
+ * canvas's drawing buffer (an immersive session on a WebGL 1 context); a layer's own framebuffer
+ * is cleared by `LayerBuffers`.
  *
  * A clear is limited by the scissor rectangle, the write masks and (in WebGL 2) rasterizer
  * discard, and goes to whatever framebuffer is bound. All of that is set aside for the clear and
  * put back, with the clear values, exactly as it was. A stand-in context without `clear` is left
  * alone, as is a lost context and the canvas of an inline session.
  */
-export function clearLayerFramebuffer(layer: XRWebGLLayer): void {
+function clearCanvas(layer: XRWebGLLayer): void {
   const state = layer[STATE];
-  if (!state.compositionEnabled) return;
+  if (!state.compositionEnabled || state.buffers !== null) return;
   const gl = state.context as unknown as ClearGL;
   if (typeof gl.clear !== 'function' || typeof gl.getParameter !== 'function') return;
   if (gl.isContextLost?.() === true) return;
@@ -409,19 +474,63 @@ export function clearLayerFramebuffer(layer: XRWebGLLayer): void {
   }
 }
 
+/**
+ * How the alpha of a layer's frames reaches the device. The canvas's own alpha channel holds it
+ * faithfully only when the context has one and stores premultiplied colour, which is what the
+ * frame holds (WebXR Device API, "opaque framebuffer": the compositor takes the colours as
+ * premultiplied whatever the context's `premultipliedAlpha`). A frame whose alpha the device does
+ * not use needs none: a layer made without alpha, or a session whose blend mode is `'opaque'`.
+ */
+function frameAlpha(
+  session: SessionState,
+  attributes: { alpha?: boolean; premultipliedAlpha?: boolean } | null,
+  layerAlpha: boolean,
+): FrameAlpha {
+  const blend = session.runtime.environmentBlendMode(session.mode as XRImmersiveSessionMode);
+  if (!layerAlpha || blend === 'opaque') return 'opaque';
+  return attributes?.alpha === false || attributes?.premultipliedAlpha === false ? 'above' : 'kept';
+}
+
+/** The size the device recommends for the layer's frames, times the layer's scale factor. */
+function recommendedSize(state: WebGLLayerState): { width: number; height: number } {
+  const session = state.session;
+  const recommended = session.runtime.framebufferSize(session.mode as XRImmersiveSessionMode);
+  return {
+    width: Math.max(1, Math.round(recommended.width * state.scale)),
+    height: Math.max(1, Math.round(recommended.height * state.scale)),
+  };
+}
+
+/** How many copies of the frame the canvas holds, one above the other. */
+function canvasRows(state: WebGLLayerState): number {
+  return state.alpha === 'above' ? 2 : 1;
+}
+
+/**
+ * The size of the layer's own framebuffer: the recommended size, or as much of it as the canvas's
+ * drawing buffer holds when the browser could not make that as large as asked. To be called once
+ * the canvas has been fitted.
+ */
+function frameSize(state: WebGLLayerState): { width: number; height: number } {
+  const context = state.context;
+  const wanted = recommendedSize(state);
+  const width = context.drawingBufferWidth ?? context.canvas.width;
+  const height = context.drawingBufferHeight ?? context.canvas.height;
+  return {
+    width: Math.max(1, Math.min(wanted.width, width)),
+    height: Math.max(1, Math.min(wanted.height, Math.floor(height / canvasRows(state)))),
+  };
+}
+
 /** The session a layer was created for. */
 export function sessionOfLayer(layer: XRWebGLLayer): SessionState {
   return layer[STATE].session;
 }
 
-/** The canvas a layer draws into. */
-export function canvasOfLayer(layer: XRWebGLLayer): CanvasLike {
-  return layer[STATE].context.canvas;
-}
-
-/** The size of a layer's framebuffer: the drawing buffer of its canvas. */
+/** The size of a layer's framebuffer: its own, or the drawing buffer of its canvas. */
 export function layerFramebufferSize(layer: XRWebGLLayer): { width: number; height: number } {
-  const context = layer[STATE].context;
+  const { buffers, context } = layer[STATE];
+  if (buffers) return { width: buffers.width, height: buffers.height };
   return {
     width: context.drawingBufferWidth ?? context.canvas.width,
     height: context.drawingBufferHeight ?? context.canvas.height,
@@ -429,35 +538,107 @@ export function layerFramebufferSize(layer: XRWebGLLayer): { width: number; heig
 }
 
 /**
- * Give an immersive session's canvas the size its framebuffer needs: the device's recommended
- * size times the layer's scale factor. The size the canvas had is remembered for the end of the
- * session; if the page resized the canvas in the meantime, that newer size is the one remembered.
+ * Give an immersive session's canvas the size it needs to carry the layer's frames: the device's
+ * recommended size times the layer's scale factor, and twice as high when the alpha travels above
+ * the colour. The size the canvas had is remembered for the end of the session; if the page
+ * resized the canvas in the meantime, that newer size is the one remembered. The layer's own
+ * framebuffer follows what the canvas could be given.
  */
 export function fitLayerCanvas(layer: XRWebGLLayer): void {
   const state = layer[STATE];
   const session = state.session;
   if (!session.immersive || session.ended) return;
-  const recommended = session.runtime.framebufferSize(session.mode as XRImmersiveSessionMode);
-  const width = Math.max(1, Math.round(recommended.width * state.scale));
-  const height = Math.max(1, Math.round(recommended.height * state.scale));
+  const wanted = recommendedSize(state);
+  const width = wanted.width;
+  const height = wanted.height * canvasRows(state);
   const canvas = state.context.canvas;
-  if (canvas.width === width && canvas.height === height && session.canvasSizes.has(canvas)) return;
-  const saved = session.canvasSizes.get(canvas);
-  if (!saved) {
-    session.canvasSizes.set(canvas, {
-      width: canvas.width,
-      height: canvas.height,
-      ours: { width, height },
-    });
-  } else {
-    if (canvas.width !== saved.ours.width || canvas.height !== saved.ours.height) {
-      saved.width = canvas.width;
-      saved.height = canvas.height;
+  if (canvas.width !== width || canvas.height !== height || !session.canvasSizes.has(canvas)) {
+    const saved = session.canvasSizes.get(canvas);
+    if (!saved) {
+      session.canvasSizes.set(canvas, {
+        width: canvas.width,
+        height: canvas.height,
+        ours: { width, height },
+        gl: webgl2Of(state.context),
+      });
+    } else {
+      if (canvas.width !== saved.ours.width || canvas.height !== saved.ours.height) {
+        saved.width = canvas.width;
+        saved.height = canvas.height;
+      }
+      saved.ours = { width, height };
     }
-    saved.ours = { width, height };
+    resizeCanvas(webgl2Of(state.context), canvas, width, height);
   }
-  if (canvas.width !== width) canvas.width = width;
-  if (canvas.height !== height) canvas.height = height;
+  if (state.buffers) {
+    const size = frameSize(state);
+    state.buffers.resize(size.width, size.height);
+  }
+}
+
+/**
+ * After the device has been handed a frame's picture (`XRRuntime.submit()` has returned): the
+ * layer lets go of what it held in the page's WebGL state for the device to copy the canvas.
+ */
+export function layerHandedOver(layer: XRWebGLLayer): void {
+  layer[STATE].buffers?.handedOver();
+}
+
+/** Where a finished frame is: the canvas, and how the frame lies in it. */
+export interface LayerPicture {
+  canvas: CanvasLike;
+  /** Size of the canvas's drawing buffer, pixels. The frame is at its bottom-left corner. */
+  canvasWidth: number;
+  canvasHeight: number;
+  /** Where the frame's alpha is written as grey, when it is not in the canvas's alpha channel. */
+  alphaRegion: RuntimeViewport | null;
+}
+
+/**
+ * Before the callbacks of an immersive session's frame: make the layer's framebuffer ready to be
+ * drawn into. Its own is made complete (it was cleared when the frame before ended); a canvas is
+ * cleared.
+ */
+export function beginLayerFrame(layer: XRWebGLLayer): void {
+  const state = layer[STATE];
+  if (state.buffers) state.buffers.open();
+  else clearCanvas(layer);
+}
+
+/**
+ * After the callbacks of an immersive session's frame. With `drawn` (a callback ran), the answer
+ * says where the device finds the frame; with `wanted` as well, the frame is first put there.
+ * The answer is null when there is nothing to hand over: no callback ran, or the context is lost.
+ * The layer's own framebuffer is closed to drawing until the next frame either way, and cleared
+ * for it if it was drawn into.
+ */
+export function endLayerFrame(
+  layer: XRWebGLLayer,
+  drawn: boolean,
+  wanted: boolean,
+): LayerPicture | null {
+  const state = layer[STATE];
+  const context = state.context;
+  const canvas = context.canvas;
+  const buffers = state.buffers;
+  if (buffers === null) {
+    if (!drawn) return null;
+    const size = layerFramebufferSize(layer);
+    return { canvas, canvasWidth: size.width, canvasHeight: size.height, alphaRegion: null };
+  }
+  // The page may have resized its canvas while it drew: the copy needs our size back.
+  if (drawn && wanted) fitLayerCanvas(layer);
+  const done = buffers.close(drawn, drawn && wanted ? state.alpha : null);
+  if (!drawn || !done) return null;
+  return {
+    canvas,
+    canvasWidth: context.drawingBufferWidth ?? canvas.width,
+    canvasHeight: context.drawingBufferHeight ?? canvas.height,
+    alphaRegion:
+      state.alpha === 'above'
+        ? { x: 0, y: buffers.height, width: buffers.width, height: buffers.height }
+        : null,
+  };
 }
 
 /**

@@ -223,7 +223,9 @@ export class HeadsetView {
    * `rects` says where each eye's image is in the source, in pixels with the
    * origin at the bottom left. Each must have been drawn with the eye's
    * `renderFov`. With `opaque`, the source's alpha is ignored (a virtual-reality
-   * app covers the whole view).
+   * app covers the whole view). With `alphaOffset`, the source is opaque and
+   * holds the picture's alpha as grey in a second copy of the picture, that
+   * many pixels from the first.
    */
   setAppImage(
     frame: AppFrame,
@@ -231,6 +233,7 @@ export class HeadsetView {
     size: { width: number; height: number },
     rects: Record<EyeName, CaptureRect>,
     opaque: boolean,
+    alphaOffset: { x: number; y: number } | null = null,
   ): void {
     const h = this.headset;
     const gl = this.gl;
@@ -241,7 +244,7 @@ export class HeadsetView {
     // Both eyes, whichever are being shown: the picture cannot be asked for again later.
     for (const eye of this.eyes) {
       eye.eyeBuffers[slot].bind();
-      this.capturePass.draw(rects[eye.geometry.name], opaque);
+      this.capturePass.draw(rects[eye.geometry.name], opaque, alphaOffset);
     }
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
   }

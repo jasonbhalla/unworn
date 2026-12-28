@@ -19,12 +19,24 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { sessionPaths } from './daemon.js';
 import { HeadsetPage } from './page.js';
 import { readPixels } from './pixels.js';
-import { decodePng, isBlue, isGreen, isMagenta, isRed, share } from './testing/png.js';
+import {
+  colourAt,
+  crop,
+  decodePng,
+  difference,
+  isBlue,
+  isGreen,
+  isMagenta,
+  isRed,
+  share,
+  type Image,
+} from './testing/png.js';
 
 const here = (path: string) => fileURLToPath(new URL(path, import.meta.url));
 const bundle = readFileSync(here('../dist/unworn.js'), 'utf8');
 const cli = here('../dist/cli.mjs');
 const fixture = readFileSync(here('./testing/app.html'));
+const card = readFileSync(here('./testing/layer.html'));
 
 let server: Server;
 let url: string;
@@ -35,6 +47,9 @@ beforeAll(async () => {
     if (path === '/' || path === '/app.html') {
       response.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
       response.end(fixture);
+    } else if (path === '/layer.html') {
+      response.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+      response.end(card);
     } else {
       response.writeHead(404).end();
     }
@@ -748,6 +763,468 @@ describe('opening pages', () => {
       /Could not open .*127\.0\.0\.1:9/,
     );
     await expect(open({ url: 'localhost:5173' })).rejects.toThrow('is not a full address');
+  });
+});
+
+// What an XRWebGLLayer gives a page to draw into, seen from both ends: the page in
+// `testing/layer.html` draws a flat test card into each eye and says what it was given, and the
+// pictures are the frames as the headset got them.
+describe('the framebuffer of an XRWebGLLayer', () => {
+  /** What the page says of itself. */
+  interface CardState {
+    frames: number;
+    canvasBefore: [number, number];
+    canvasDuring: [number, number];
+    canvasAfter: [number, number] | null;
+    hasFramebuffer: boolean;
+    framebuffer: [number, number];
+    viewports: [number, number, number, number][];
+    antialias: boolean;
+    bits: { alpha: number; depth: number; stencil: number; samples: number };
+    statusInFrame: boolean;
+    softEdgePixels: number | null;
+    glErrors: string[];
+    contextLost: number;
+    contextRestored: number;
+    framebuffersSeen: number;
+    stateChanges: string[];
+    stateChecks: number;
+  }
+  const FIELDS = [
+    'frames',
+    'canvasBefore',
+    'canvasDuring',
+    'canvasAfter',
+    'hasFramebuffer',
+    'framebuffer',
+    'viewports',
+    'antialias',
+    'bits',
+    'statusInFrame',
+    'softEdgePixels',
+    'glErrors',
+    'contextLost',
+    'contextRestored',
+    'framebuffersSeen',
+    'stateChanges',
+    'stateChecks',
+  ];
+  const stateOf = async (page: HeadsetPage) =>
+    (await page.evaluate(
+      `Object.fromEntries(${JSON.stringify(FIELDS)}.map((name) => [name, app[name]]))`,
+    )) as CardState;
+
+  const openCard = (query: string) =>
+    open({ url: `${url}layer.html?${query}`, device: 'mixed-reality' });
+
+  /** The frame the page drew, as the headset got it: the picture of each eye. */
+  async function eyes(page: HeadsetPage): Promise<[Image, Image]> {
+    const both = decodePng((await page.screenshot({ view: 'app', eye: 'both', width: 640 })).data);
+    const half = both.width / 2;
+    return [crop(both, 0, 0, half, both.height), crop(both, half, 0, half, both.height)];
+  }
+
+  interface Seen {
+    state: CardState;
+    left: Image;
+    right: Image;
+    /** What the wearer sees with the left eye. */
+    worn: Image;
+    /** What the page and the browser wrote to the console. */
+    said: string[];
+    errors: string[];
+    /** The size of the canvas once the session had ended. */
+    canvasAfter: [number, number] | null;
+  }
+  const seenBefore = new Map<string, Promise<Seen>>();
+  /** Open the card with a query, let it draw for a moment, look, end the session, and close. */
+  function seen(query: string): Promise<Seen> {
+    let result = seenBefore.get(query);
+    if (!result) {
+      result = (async () => {
+        const page = await openCard(query);
+        try {
+          await page.enterXR();
+          await page.command('wait', { ms: 100 });
+          const [left, right] = await eyes(page);
+          const worn = decodePng((await page.screenshot({ view: 'wearer', width: 320 })).data);
+          const state = await stateOf(page);
+          await page.evaluate('app.end()');
+          return {
+            state,
+            left,
+            right,
+            worn,
+            said: page.logs({ limit: 50 }).map((entry) => entry.text),
+            errors: page.newErrors(),
+            canvasAfter: (await stateOf(page)).canvasAfter,
+          };
+        } finally {
+          await page.close();
+        }
+      })();
+      seenBefore.set(query, result);
+    }
+    return result;
+  }
+
+  // Where things are on the card, in fractions of an eye's picture from its top left.
+  const PLACE = {
+    eye: [0.125, 0.125],
+    depth: [0.875, 0.125],
+    stencil: [0.125, 0.875],
+    stencilCorner: [0.03, 0.97],
+    green: [0.875, 0.875],
+    triangle: [0.47, 0.55],
+    clear: [0.5, 0.08],
+  } as const;
+  // The colours of the card, as a picture of the app's frame shows them. What is see-through
+  // is shown over a dark grey checkerboard; the green is drawn half see-through.
+  const COLOURS: Record<string, readonly [number, number, number]> = {
+    red: [255, 0, 0],
+    blue: [0, 0, 255],
+    magenta: [255, 0, 255],
+    cyan: [0, 255, 255],
+    yellow: [255, 255, 0],
+    white: [255, 255, 255],
+    black: [0, 0, 0],
+    'see-through': [61, 61, 61],
+    'green, half see-through': [36, 191, 36],
+    'green, opaque': [0, 128, 0],
+  };
+  /** The name of the colour at a place of a picture, or its numbers when it is none of the card's. */
+  function colourNameAt(picture: Image, place: readonly [number, number]): string {
+    const colour = colourAt(picture, place[0], place[1]);
+    for (const [name, expected] of Object.entries(COLOURS)) {
+      if (colour.every((value, channel) => Math.abs(value - expected[channel]) <= 14)) return name;
+    }
+    return colour.map(Math.round).join(', ');
+  }
+
+  /** Is this eye's picture the card, as a framebuffer with these buffers shows it? */
+  function expectCard(
+    picture: Image,
+    card: { eye: 'left' | 'right'; seeThrough: boolean; depth?: boolean; stencil?: boolean },
+  ): void {
+    const { eye, seeThrough, depth = true, stencil = false } = card;
+    const clear = seeThrough ? 'see-through' : 'black';
+    expect({
+      eye: colourNameAt(picture, PLACE.eye),
+      depth: colourNameAt(picture, PLACE.depth),
+      stencil: colourNameAt(picture, PLACE.stencil),
+      stencilCorner: colourNameAt(picture, PLACE.stencilCorner),
+      green: colourNameAt(picture, PLACE.green),
+      triangle: colourNameAt(picture, PLACE.triangle),
+      clear: colourNameAt(picture, PLACE.clear),
+    }).toEqual({
+      eye: eye === 'left' ? 'red' : 'blue',
+      // Magenta is drawn in front of cyan: without a depth buffer the cyan, drawn last, stays.
+      depth: depth ? 'magenta' : 'cyan',
+      // Yellow goes through a stencil that passes the middle of its square: without a stencil
+      // buffer it fills the square to the corner.
+      stencil: 'yellow',
+      stencilCorner: stencil ? clear : 'yellow',
+      green: seeThrough ? 'green, half see-through' : 'green, opaque',
+      triangle: 'white',
+      clear,
+    });
+  }
+
+  const isBlack = (r: number, g: number, b: number) => r < 12 && g < 12 && b < 12;
+  const isBoard = (r: number, g: number, b: number) =>
+    Math.abs(r - g) < 4 && Math.abs(g - b) < 4 && r > 40 && r < 85;
+
+  it('gives each eye its half of a framebuffer of its own, the right way up, see-through where the page left it clear', async () => {
+    const { state, left, right, errors } = await seen('mode=ar');
+    expect(errors).toEqual([]);
+    expect(state.glErrors).toEqual([]);
+    expect(state.hasFramebuffer).toBe(true);
+    expect(state.statusInFrame).toBe(true);
+    expect(state.framebuffer).toEqual([640, 320]);
+    expect(state.viewports).toEqual([
+      [0, 0, 320, 320],
+      [320, 0, 320, 320],
+    ]);
+    expect(state.bits).toEqual({ alpha: 8, depth: 24, stencil: 0, samples: 4 });
+    expectCard(left, { eye: 'left', seeThrough: true });
+    expectCard(right, { eye: 'right', seeThrough: true });
+  });
+
+  it('shows the room around what an AR page draws, also on a canvas that has no alpha channel', async () => {
+    const withAlpha = await seen('mode=ar');
+    const without = await seen('mode=ar&alpha=0');
+    expect(without.errors).toEqual([]);
+    expect(without.state.glErrors).toEqual([]);
+    expect(without.state.bits.alpha).toBe(8);
+    expectCard(without.left, { eye: 'left', seeThrough: true });
+    expectCard(without.right, { eye: 'right', seeThrough: true });
+    // The wearer sees the card's squares and the room around them: black is the edge of the
+    // lenses and no more. A frame that hid the room would leave four fifths of the view black.
+    expect(share(without.worn, isRed)).toBeGreaterThan(0.005);
+    expect(share(without.worn, isBlack)).toBeLessThan(0.3);
+    expect(difference(without.worn, withAlpha.worn).share).toBeLessThan(0.001);
+    // Nothing is said about the canvas: there is nothing the page has to change.
+    expect(without.said.filter((text) => text.startsWith('Unworn:'))).toEqual([]);
+  });
+
+  it('shows nothing of a frame that a page draws to the canvas and not to the framebuffer of the layer', async () => {
+    const right = await seen('mode=ar');
+    expect(share(right.left, isRed)).toBeGreaterThan(0.03);
+    expect(share(right.worn, isRed)).toBeGreaterThan(0.005);
+
+    const wrong = await seen('mode=ar&target=canvas');
+    expect(wrong.errors).toEqual([]);
+    expect(wrong.state.frames).toBeGreaterThan(5);
+    // The frame is clear from edge to edge, and the wearer sees the room and nothing else.
+    expect(share(wrong.left, isBoard)).toBe(1);
+    expect(share(wrong.right, isBoard)).toBe(1);
+    // (A few pixels of the room's own things are red; the card's square is a hundred times that.)
+    expect(share(wrong.worn, isRed)).toBeLessThan(0.0005);
+    expect(share(wrong.worn, isBlack)).toBeLessThan(0.3);
+
+    // In a session that hides the room, the frame is black from edge to edge.
+    const hidden = await seen('mode=vr&target=canvas');
+    expect(share(hidden.left, isBlack)).toBe(1);
+    expect(share(hidden.right, isBlack)).toBe(1);
+    expect(share(hidden.worn, isBlack)).toBe(1);
+  });
+
+  it('is opaque in a session that hides the room, and when the layer is made without alpha', async () => {
+    const virtual = await seen('mode=vr');
+    expect(virtual.state.bits.alpha).toBe(8);
+    expectCard(virtual.left, { eye: 'left', seeThrough: false });
+    expectCard(virtual.right, { eye: 'right', seeThrough: false });
+
+    const opaque = await seen('mode=ar&layerAlpha=0');
+    expect(opaque.errors).toEqual([]);
+    expect(opaque.state.bits.alpha).toBe(0);
+    expectCard(opaque.left, { eye: 'left', seeThrough: false });
+    // The layer covers the room: the wearer sees the card on black.
+    expect(share(opaque.worn, isBlack)).toBeGreaterThan(0.7);
+    expect(share(opaque.worn, isRed)).toBeGreaterThan(0.005);
+  });
+
+  it('makes the framebuffer the fraction of the recommended size that framebufferScaleFactor asks for', async () => {
+    for (const [scale, width, height] of [
+      [0.5, 320, 160],
+      [2, 1280, 640],
+    ] as const) {
+      const { state, left, right, errors } = await seen(`mode=ar&scale=${scale}`);
+      expect(errors).toEqual([]);
+      expect(state.framebuffer).toEqual([width, height]);
+      expect(state.canvasDuring).toEqual([width, height]);
+      expect(state.viewports).toEqual([
+        [0, 0, width / 2, height],
+        [width / 2, 0, width / 2, height],
+      ]);
+      expectCard(left, { eye: 'left', seeThrough: true });
+      expectCard(right, { eye: 'right', seeThrough: true });
+    }
+  });
+
+  it('antialiases the framebuffer when the layer asks for it, whatever the canvas is', async () => {
+    // Pixels on the triangle's slanted edges that are part white: in the framebuffer as the page
+    // reads it back, and in the picture of the frame the headset got.
+    const partWhite = (picture: Image) =>
+      share(
+        crop(
+          picture,
+          picture.width / 4,
+          Math.floor(picture.height / 4),
+          picture.width / 2,
+          Math.floor(picture.height / 2),
+        ),
+        (_r, _g, b) => b > 100 && b < 235,
+      );
+
+    // A canvas that is not antialiased, a layer that is (the default).
+    const smooth = await seen('mode=ar&antialias=0');
+    expect(smooth.state.antialias).toBe(true);
+    expect(smooth.state.bits.samples).toBeGreaterThan(1);
+    expect(smooth.state.softEdgePixels).toBeGreaterThan(100);
+    expectCard(smooth.left, { eye: 'left', seeThrough: true });
+
+    // An antialiased canvas (the default), a layer that asks for none.
+    const hard = await seen('mode=ar&layerAntialias=0');
+    expect(hard.state.antialias).toBe(false);
+    expect(hard.state.bits.samples).toBe(0);
+    expect(hard.state.softEdgePixels).toBe(0);
+    expectCard(hard.left, { eye: 'left', seeThrough: true });
+
+    // The picture is scaled, which softens every edge a little; smoothed edges are softer still.
+    expect(partWhite(smooth.left)).toBeGreaterThan(1.5 * partWhite(hard.left));
+  });
+
+  it('gives the framebuffer the depth and stencil buffers the layer was made with', async () => {
+    for (const { query, depth, stencil } of [
+      { query: 'mode=ar', depth: true, stencil: false },
+      { query: 'mode=ar&layerStencil=1', depth: true, stencil: true },
+      { query: 'mode=ar&layerDepth=0', depth: false, stencil: false },
+      { query: 'mode=ar&layerDepth=0&layerStencil=1', depth: false, stencil: true },
+    ]) {
+      const { state, left, right, errors } = await seen(query);
+      expect(errors).toEqual([]);
+      expect(state.glErrors).toEqual([]);
+      expect(state.bits.depth > 0).toBe(depth);
+      expect(state.bits.stencil > 0).toBe(stencil);
+      expectCard(left, { eye: 'left', seeThrough: true, depth, stencil });
+      expectCard(right, { eye: 'right', seeThrough: true, depth, stencil });
+    }
+  });
+
+  it('hands over the same frame from every kind of canvas, and gives the canvas its size back', async () => {
+    const reference = await seen('mode=ar');
+    // Where the canvas cannot hold the frame's alpha in its own alpha channel, it is twice as
+    // high for the session, with the alpha written above the colour.
+    for (const { canvas, rows } of [
+      { canvas: '', rows: 1 },
+      { canvas: '&antialias=0', rows: 1 },
+      { canvas: '&alpha=0', rows: 2 },
+      { canvas: '&premultipliedAlpha=0', rows: 2 },
+      { canvas: '&alpha=0&antialias=0', rows: 2 },
+      { canvas: '&premultipliedAlpha=0&antialias=0&depth=0&stencil=1', rows: 2 },
+    ]) {
+      const { state, left, right, errors, canvasAfter } = await seen(`mode=ar${canvas}`);
+      expect(errors).toEqual([]);
+      expect(state.glErrors).toEqual([]);
+      expect(state.framebuffer).toEqual([640, 320]);
+      expect(state.canvasBefore).toEqual([320, 160]);
+      expect(state.canvasDuring).toEqual([640, 320 * rows]);
+      expect(canvasAfter).toEqual([320, 160]);
+      expect(difference(left, reference.left).largest).toBeLessThanOrEqual(2);
+      expect(difference(right, reference.right).largest).toBeLessThanOrEqual(2);
+    }
+  });
+
+  it('leaves the WebGL state of the page as it found it', async () => {
+    // The page leaves every piece of state it can in an awkward shape whenever it gives control
+    // back, and compares when it gets control again: after making the layer, between frames
+    // (those whose picture is taken and those whose picture is not), and after the session.
+    for (const { query, card } of [
+      { query: 'mode=ar&state=odd', card: { seeThrough: true } },
+      // The canvas's read buffer taken away as well: the browser cannot copy such a canvas, so
+      // the layer has to give it one for as long as the headset takes to copy the frame.
+      { query: 'mode=ar&state=odd&unreadable=1', card: { seeThrough: true } },
+      {
+        query: 'mode=ar&state=odd&alpha=0&layerStencil=1',
+        card: { seeThrough: true, stencil: true },
+      },
+      {
+        query: 'mode=ar&state=odd&premultipliedAlpha=0&antialias=0&layerDepth=0&layerStencil=1',
+        card: { seeThrough: true, depth: false, stencil: true },
+      },
+      {
+        query: 'mode=vr&state=odd&layerAntialias=0&layerDepth=0',
+        card: { seeThrough: false, depth: false },
+      },
+    ]) {
+      const page = await openCard(query);
+      try {
+        await page.enterXR();
+        for (let i = 0; i < 4; i++) {
+          await page.command('wait', { ms: 40 });
+          const [left, right] = await eyes(page);
+          expectCard(left, { eye: 'left', ...card });
+          expectCard(right, { eye: 'right', ...card });
+        }
+        const during = await stateOf(page);
+        expect(during.stateChanges).toEqual([]);
+        expect(during.glErrors).toEqual([]);
+        expect(during.stateChecks).toBeGreaterThan(10);
+        await page.evaluate('app.end()');
+        const after = await stateOf(page);
+        expect(after.stateChanges).toEqual([]);
+        expect(after.glErrors).toEqual([]);
+        expect(after.stateChecks).toBe(during.stateChecks + 1);
+        expect(after.canvasAfter).toEqual(after.canvasBefore);
+        expect(page.newErrors()).toEqual([]);
+      } finally {
+        await page.close();
+      }
+    }
+  });
+
+  it('takes no drawing into the framebuffer between frames', async () => {
+    const page = await openCard('mode=ar');
+    try {
+      await page.enterXR();
+      await page.command('wait', { ms: 50 });
+      // The page tries to paint the whole framebuffer magenta from outside a frame.
+      expect(await page.evaluate('app.drawOutsideAFrame()')).toEqual({
+        complete: false,
+        // INVALID_FRAMEBUFFER_OPERATION
+        error: '0x506',
+      });
+      await page.command('wait', { ms: 50 });
+      const [left, right] = await eyes(page);
+      expectCard(left, { eye: 'left', seeThrough: true });
+      expectCard(right, { eye: 'right', seeThrough: true });
+      expect((await stateOf(page)).glErrors).toEqual([]);
+    } finally {
+      await page.close();
+    }
+  });
+
+  it('makes the framebuffer again when the page gets its WebGL context back', async () => {
+    const page = await openCard('mode=ar');
+    const until = async (what: string, expression: string) => {
+      for (let i = 0; i < 100; i++) {
+        if (await page.evaluate(expression)) return;
+        await page.command('wait', { ms: 20 });
+      }
+      throw new Error(`Waited in vain for ${what}`);
+    };
+    try {
+      await page.enterXR();
+      await page.command('wait', { ms: 50 });
+      expectCard((await eyes(page))[0], { eye: 'left', seeThrough: true });
+
+      await page.evaluate('app.loseContext()');
+      await until('the context to be lost', 'app.contextLost === 1');
+      // The session goes on: the page gets its frames, and nothing throws.
+      const frames = (await stateOf(page)).frames;
+      await page.command('wait', { ms: 100 });
+      expect((await stateOf(page)).frames).toBeGreaterThan(frames + 3);
+      expect(page.newErrors()).toEqual([]);
+
+      await page.evaluate('app.restoreContext()');
+      await until('the context to come back', 'app.contextRestored === 1');
+      await page.command('wait', { ms: 100 });
+      const [left, right] = await eyes(page);
+      expectCard(left, { eye: 'left', seeThrough: true });
+      expectCard(right, { eye: 'right', seeThrough: true });
+      const state = await stateOf(page);
+      // The old framebuffer went with the old context; the layer has a new one.
+      expect(state.framebuffersSeen).toBe(2);
+      expect(state.statusInFrame).toBe(true);
+      expect(state.framebuffer).toEqual([640, 320]);
+      expect(state.glErrors).toEqual([]);
+      expect(page.newErrors()).toEqual([]);
+    } finally {
+      await page.close();
+    }
+  });
+
+  it('keeps the canvas as the framebuffer of a WebGL 1 context, and says what a canvas without alpha hides', async () => {
+    const plain = await seen('mode=ar&webgl=1');
+    expect(plain.errors).toEqual([]);
+    expect(plain.state.hasFramebuffer).toBe(false);
+    expect(plain.state.framebuffer).toEqual([640, 320]);
+    expect(plain.state.canvasDuring).toEqual([640, 320]);
+    expect(plain.canvasAfter).toEqual([320, 160]);
+    expectCard(plain.left, { eye: 'left', seeThrough: true });
+    expectCard(plain.right, { eye: 'right', seeThrough: true });
+    expect(plain.said.filter((text) => text.startsWith('Unworn:'))).toEqual([]);
+
+    // Without an alpha channel in the canvas there is none in the frame: the room is hidden,
+    // and the page is told so once.
+    const opaque = await seen('mode=ar&webgl=1&alpha=0');
+    expect(opaque.errors).toEqual([]);
+    expectCard(opaque.left, { eye: 'left', seeThrough: false });
+    expect(share(opaque.worn, isBlack)).toBeGreaterThan(0.7);
+    expect(
+      opaque.said.filter((text) => /^Unworn: .*WebGL 1.*alpha: false/.test(text)),
+    ).toHaveLength(1);
   });
 });
 

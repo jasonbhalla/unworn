@@ -1,0 +1,716 @@
+<!doctype html>
+<!--
+  A WebXR page that draws a flat test card into each eye, for the tests of what an XRWebGLLayer
+  gives a page to draw into. Nothing of Unworn is in it. The card does not move with the head, so
+  the frame the page hands over is the same on every run:
+
+    top left      a square in the eye's own colour: red in the left eye, blue in the right
+    top right     magenta, with cyan drawn behind it: cyan shows only if there is no depth buffer
+    bottom left   yellow through a stencil: a small yellow square inside a clear one, or the
+                  whole square yellow if there is no stencil buffer
+    bottom right  green, half see-through
+    middle        a white triangle with slanted edges
+    elsewhere     clear (see-through in AR, black in VR)
+
+  Query parameters:
+
+    mode=ar|vr                 the session to ask for (default ar)
+    webgl=1|2                  the kind of context (default 2)
+    alpha, premultipliedAlpha, antialias, depth, stencil = 0|1
+                               attributes of the canvas's context (default: the browser's own)
+    layerAlpha, layerAntialias, layerDepth, layerStencil = 0|1, scale=<number>
+                               what the XRWebGLLayer is asked for (default: its own defaults)
+    target=layer|canvas        draw into the layer's framebuffer, as a page should (default), or
+                               into the canvas's default framebuffer, which is a mistake
+    state=odd                  leave the WebGL state in an awkward shape whenever control goes
+                               back to the browser, and note anything that comes back changed
+    unreadable=1               with state=odd: at the end of each frame, also take the canvas's
+                               read buffer away (readBuffer(NONE) on the default framebuffer)
+-->
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>A test card for XRWebGLLayer</title>
+    <style>
+      body {
+        margin: 0;
+        background: #101418;
+        color: #dfe6ee;
+        font:
+          15px system-ui,
+          sans-serif;
+      }
+      canvas {
+        display: block;
+        width: 320px;
+        height: 160px;
+      }
+      button {
+        margin: 12px;
+        font: inherit;
+      }
+    </style>
+  </head>
+  <body>
+    <button id="enter" type="button" disabled>Enter XR</button>
+    <canvas id="canvas" width="320" height="160"></canvas>
+    <script>
+      const query = new URLSearchParams(location.search);
+      const flag = (name) => (query.has(name) ? query.get(name) !== '0' : undefined);
+      const given = (object) =>
+        Object.fromEntries(Object.entries(object).filter(([, value]) => value !== undefined));
+
+      const mode = query.get('mode') === 'vr' ? 'immersive-vr' : 'immersive-ar';
+      const webgl2 = query.get('webgl') !== '1';
+      const toCanvas = query.get('target') === 'canvas';
+      const odd = query.get('state') === 'odd';
+      const unreadable = query.get('unreadable') === '1';
+
+      const canvas = document.getElementById('canvas');
+      const gl = canvas.getContext(webgl2 ? 'webgl2' : 'webgl', {
+        xrCompatible: true,
+        ...given({
+          alpha: flag('alpha'),
+          premultipliedAlpha: flag('premultipliedAlpha'),
+          antialias: flag('antialias'),
+          depth: flag('depth'),
+          stencil: flag('stencil'),
+        }),
+      });
+
+      // What the tests read.
+      const app = {
+        mode: null,
+        frames: 0,
+        canvasBefore: [canvas.width, canvas.height],
+        canvasDuring: null,
+        canvasAfter: null,
+        hasFramebuffer: null,
+        framebuffer: null,
+        viewports: null,
+        antialias: null,
+        bits: null,
+        statusInFrame: null,
+        // Pixels on the edges of the white triangle that are neither white nor clear: some when
+        // the framebuffer is antialiased, none when it is not. WebGL 2, the layer's framebuffer.
+        softEdgePixels: null,
+        glErrors: [],
+        contextLost: 0,
+        contextRestored: 0,
+        framebuffersSeen: 0,
+        // Names of WebGL state that was not the same when the page got control back.
+        stateChanges: [],
+        stateChecks: 0,
+      };
+      window.app = app;
+
+      const noteErrors = (where) => {
+        for (let error = gl.getError(); error !== gl.NO_ERROR; error = gl.getError()) {
+          // A lost context reports itself once; that one is not a mistake.
+          if (error !== gl.CONTEXT_LOST_WEBGL)
+            app.glErrors.push(`${where}: 0x${error.toString(16)}`);
+        }
+      };
+
+      // ------------------------------------------------------------------ the card
+
+      let program, uColor, uDepth, corners;
+      function makeResources() {
+        const shader = (type, source) => {
+          const s = gl.createShader(type);
+          gl.shaderSource(s, source);
+          gl.compileShader(s);
+          return s;
+        };
+        program = gl.createProgram();
+        gl.attachShader(
+          program,
+          shader(
+            gl.VERTEX_SHADER,
+            `attribute vec2 aCorner; uniform float uDepth;
+             void main() { gl_Position = vec4(aCorner, uDepth, 1.0); }`,
+          ),
+        );
+        gl.attachShader(
+          program,
+          shader(
+            gl.FRAGMENT_SHADER,
+            `precision mediump float; uniform vec4 uColor;
+             void main() { gl_FragColor = uColor; }`,
+          ),
+        );
+        gl.bindAttribLocation(program, 0, 'aCorner');
+        gl.linkProgram(program);
+        uColor = gl.getUniformLocation(program, 'uColor');
+        uDepth = gl.getUniformLocation(program, 'uDepth');
+        corners = gl.createBuffer();
+      }
+      makeResources();
+
+      /** Draw a triangle in the current viewport, in clip coordinates, in one colour. */
+      function triangle(points, color, depth = 0) {
+        gl.useProgram(program);
+        gl.bindBuffer(gl.ARRAY_BUFFER, corners);
+        gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(points), gl.STREAM_DRAW);
+        gl.enableVertexAttribArray(0);
+        gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
+        gl.uniform4f(uColor, ...color);
+        gl.uniform1f(uDepth, depth);
+        gl.drawArrays(gl.TRIANGLES, 0, 3);
+      }
+      const EVERYWHERE = [-1, -1, 3, -1, -1, 3];
+
+      /** Fill a rectangle of the framebuffer with one colour, exactly. */
+      function fill(x, y, width, height, color) {
+        gl.enable(gl.SCISSOR_TEST);
+        gl.scissor(x, y, width, height);
+        gl.clearColor(...color);
+        gl.clear(gl.COLOR_BUFFER_BIT);
+        gl.disable(gl.SCISSOR_TEST);
+      }
+
+      function drawCard(eye, viewport) {
+        const { x, y, width, height } = viewport;
+        const w = Math.floor(width / 4);
+        const h = Math.floor(height / 4);
+        gl.viewport(x, y, width, height);
+
+        // Top left: which eye this is.
+        fill(x, y + height - h, w, h, eye === 'right' ? [0, 0, 1, 1] : [1, 0, 0, 1]);
+
+        // Bottom right: half see-through green, premultiplied by its alpha.
+        fill(x + width - w, y, w, h, [0, 0.5, 0, 0.5]);
+
+        // Top right: magenta near, then cyan behind it. The depth test keeps the magenta.
+        gl.enable(gl.SCISSOR_TEST);
+        gl.scissor(x + width - w, y + height - h, w, h);
+        gl.enable(gl.DEPTH_TEST);
+        gl.depthFunc(gl.LESS);
+        triangle(EVERYWHERE, [1, 0, 1, 1], 0);
+        triangle(EVERYWHERE, [0, 1, 1, 1], 0.8);
+        gl.disable(gl.DEPTH_TEST);
+
+        // Bottom left: yellow where the stencil buffer says 1, which is the middle of the square.
+        gl.scissor(
+          x + Math.floor(w / 4),
+          y + Math.floor(h / 4),
+          Math.floor(w / 2),
+          Math.floor(h / 2),
+        );
+        gl.clearStencil(1);
+        gl.clear(gl.STENCIL_BUFFER_BIT);
+        gl.clearStencil(0);
+        gl.scissor(x, y, w, h);
+        gl.enable(gl.STENCIL_TEST);
+        gl.stencilFunc(gl.EQUAL, 1, 0xff);
+        gl.stencilOp(gl.KEEP, gl.KEEP, gl.KEEP);
+        triangle(EVERYWHERE, [1, 1, 0, 1]);
+        gl.disable(gl.STENCIL_TEST);
+        gl.disable(gl.SCISSOR_TEST);
+
+        // Middle: slanted edges, to show whether the framebuffer is antialiased.
+        triangle([-0.45, -0.4, 0.5, -0.25, -0.15, 0.45], [1, 1, 1, 1]);
+      }
+
+      /**
+       * Count the pixels of one eye's picture that are partly covered by the white triangle. A
+       * multisampled framebuffer cannot be read directly: it is first brought down to one sample
+       * a pixel in a framebuffer of the page's own, which must have the same colour format.
+       */
+      let probe = null;
+      function countSoftEdgePixels(layer, viewport) {
+        const { x, y, width, height } = viewport;
+        if (probe === null || probe.width !== width || probe.height !== height) {
+          probe = {
+            width,
+            height,
+            framebuffer: gl.createFramebuffer(),
+            texture: gl.createTexture(),
+          };
+          gl.bindTexture(gl.TEXTURE_2D, probe.texture);
+          const format = flag('layerAlpha') === false ? gl.RGB8 : gl.RGBA8;
+          gl.texStorage2D(gl.TEXTURE_2D, 1, format, width, height);
+          gl.bindTexture(gl.TEXTURE_2D, null);
+          gl.bindFramebuffer(gl.FRAMEBUFFER, probe.framebuffer);
+          gl.framebufferTexture2D(
+            gl.FRAMEBUFFER,
+            gl.COLOR_ATTACHMENT0,
+            gl.TEXTURE_2D,
+            probe.texture,
+            0,
+          );
+        }
+        gl.bindFramebuffer(gl.READ_FRAMEBUFFER, layer.framebuffer);
+        gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, probe.framebuffer);
+        gl.blitFramebuffer(
+          x,
+          y,
+          x + width,
+          y + height,
+          0,
+          0,
+          width,
+          height,
+          gl.COLOR_BUFFER_BIT,
+          gl.NEAREST,
+        );
+        gl.bindFramebuffer(gl.FRAMEBUFFER, probe.framebuffer);
+        const pixels = new Uint8Array(width * height * 4);
+        gl.readPixels(0, 0, width, height, gl.RGBA, gl.UNSIGNED_BYTE, pixels);
+        gl.bindFramebuffer(gl.FRAMEBUFFER, layer.framebuffer);
+        // The triangle is the only thing in the middle half of the picture, and the only white.
+        let soft = 0;
+        for (let row = Math.floor(height / 4); row < Math.floor((3 * height) / 4); row++) {
+          for (let column = Math.floor(width / 4); column < Math.floor((3 * width) / 4); column++) {
+            const blue = pixels[(row * width + column) * 4 + 2];
+            if (blue > 8 && blue < 247) soft++;
+          }
+        }
+        return soft;
+      }
+
+      // ------------------------------------------------------------------ awkward state
+
+      // Things to bind, made once. Their only use is to be found still bound.
+      const spare = {};
+      function makeSpares() {
+        if (!webgl2) return;
+        spare.program = gl.createProgram();
+        const vs = gl.createShader(gl.VERTEX_SHADER);
+        gl.shaderSource(vs, 'void main() { gl_Position = vec4(0.0); }');
+        gl.compileShader(vs);
+        const fs = gl.createShader(gl.FRAGMENT_SHADER);
+        gl.shaderSource(fs, 'void main() { gl_FragColor = vec4(1.0); }');
+        gl.compileShader(fs);
+        gl.attachShader(spare.program, vs);
+        gl.attachShader(spare.program, fs);
+        gl.linkProgram(spare.program);
+        spare.vertexArray = gl.createVertexArray();
+        spare.drawFramebuffer = gl.createFramebuffer();
+        spare.readFramebuffer = gl.createFramebuffer();
+        spare.renderbuffer = gl.createRenderbuffer();
+        spare.sampler = gl.createSampler();
+        gl.samplerParameteri(spare.sampler, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
+        spare.feedback = gl.createTransformFeedback();
+        for (const name of ['texture2D', 'textureCube', 'texture3D', 'textureArray', 'texture0']) {
+          spare[name] = gl.createTexture();
+        }
+        for (const name of [
+          'array',
+          'element',
+          'pack',
+          'unpack',
+          'uniform',
+          'copyRead',
+          'copyWrite',
+        ]) {
+          spare[name] = gl.createBuffer();
+        }
+      }
+      makeSpares();
+
+      /**
+       * Give every piece of state a value that is not its default, and that gets in the way.
+       * `unreadable` also takes the canvas's read buffer away. Chrome cannot copy a canvas in
+       * that state to the screen, and puts a WebGL error of its own in the page's way when it
+       * tries: for an antialiased canvas when the canvas has changed size, for a canvas that is
+       * not antialiased whenever it shows the canvas without a graphics card (seen in Chrome
+       * 159). So it is a state of its own, asked for with `unreadable=1`, and never set where
+       * the canvas is about to change size.
+       */
+      function setOddState(layerFramebuffer, canvasUnreadable) {
+        if (layerFramebuffer) {
+          // State that belongs to the layer's framebuffer and not to the context.
+          gl.bindFramebuffer(gl.FRAMEBUFFER, layerFramebuffer);
+          gl.drawBuffers([gl.NONE]);
+          gl.readBuffer(gl.NONE);
+        }
+        gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+        gl.drawBuffers([gl.NONE]);
+        gl.readBuffer(canvasUnreadable ? gl.NONE : gl.BACK);
+        gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, spare.drawFramebuffer);
+        gl.bindFramebuffer(gl.READ_FRAMEBUFFER, spare.readFramebuffer);
+        gl.bindRenderbuffer(gl.RENDERBUFFER, spare.renderbuffer);
+        gl.useProgram(spare.program);
+        gl.bindVertexArray(spare.vertexArray);
+        gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, spare.element);
+        gl.bindBuffer(gl.ARRAY_BUFFER, spare.array);
+        gl.bindBuffer(gl.PIXEL_PACK_BUFFER, spare.pack);
+        gl.bindBuffer(gl.PIXEL_UNPACK_BUFFER, spare.unpack);
+        gl.bindBuffer(gl.UNIFORM_BUFFER, spare.uniform);
+        gl.bindBuffer(gl.COPY_READ_BUFFER, spare.copyRead);
+        gl.bindBuffer(gl.COPY_WRITE_BUFFER, spare.copyWrite);
+        gl.bindTransformFeedback(gl.TRANSFORM_FEEDBACK, spare.feedback);
+        gl.activeTexture(gl.TEXTURE0);
+        gl.bindTexture(gl.TEXTURE_2D, spare.texture0);
+        gl.activeTexture(gl.TEXTURE5);
+        gl.bindTexture(gl.TEXTURE_2D, spare.texture2D);
+        gl.bindTexture(gl.TEXTURE_CUBE_MAP, spare.textureCube);
+        gl.bindTexture(gl.TEXTURE_3D, spare.texture3D);
+        gl.bindTexture(gl.TEXTURE_2D_ARRAY, spare.textureArray);
+        gl.bindSampler(5, spare.sampler);
+        gl.viewport(7, 9, 31, 17);
+        gl.scissor(3, 5, 11, 13);
+        gl.depthRange(0.2, 0.3);
+        gl.enable(gl.SCISSOR_TEST);
+        gl.enable(gl.RASTERIZER_DISCARD);
+        gl.enable(gl.BLEND);
+        gl.blendFuncSeparate(gl.ZERO, gl.ZERO, gl.ZERO, gl.ONE);
+        gl.blendEquationSeparate(gl.FUNC_SUBTRACT, gl.MIN);
+        gl.blendColor(0.1, 0.2, 0.3, 0.4);
+        gl.enable(gl.DEPTH_TEST);
+        gl.depthFunc(gl.NEVER);
+        gl.depthMask(false);
+        gl.enable(gl.STENCIL_TEST);
+        gl.stencilFunc(gl.NEVER, 3, 0x0f);
+        gl.stencilOp(gl.INVERT, gl.INCR, gl.DECR);
+        gl.stencilMask(0x0f);
+        gl.enable(gl.CULL_FACE);
+        gl.cullFace(gl.FRONT_AND_BACK);
+        gl.frontFace(gl.CW);
+        gl.colorMask(false, true, false, false);
+        gl.clearColor(0.1, 0.2, 0.3, 0.4);
+        gl.clearDepth(0.5);
+        gl.clearStencil(5);
+        gl.enable(gl.SAMPLE_COVERAGE);
+        gl.sampleCoverage(0.3, true);
+        gl.enable(gl.SAMPLE_ALPHA_TO_COVERAGE);
+        gl.disable(gl.DITHER);
+        gl.enable(gl.POLYGON_OFFSET_FILL);
+        gl.polygonOffset(2, 3);
+        gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+        gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, true);
+        gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, true);
+        gl.pixelStorei(gl.UNPACK_COLORSPACE_CONVERSION_WEBGL, gl.NONE);
+        gl.pixelStorei(gl.UNPACK_ROW_LENGTH, 7);
+        gl.pixelStorei(gl.UNPACK_SKIP_ROWS, 1);
+        gl.pixelStorei(gl.UNPACK_SKIP_PIXELS, 2);
+        gl.pixelStorei(gl.UNPACK_IMAGE_HEIGHT, 3);
+        gl.pixelStorei(gl.UNPACK_SKIP_IMAGES, 1);
+        gl.pixelStorei(gl.PACK_ALIGNMENT, 2);
+        gl.pixelStorei(gl.PACK_ROW_LENGTH, 5);
+        gl.pixelStorei(gl.PACK_SKIP_ROWS, 1);
+        gl.pixelStorei(gl.PACK_SKIP_PIXELS, 1);
+        gl.hint(gl.GENERATE_MIPMAP_HINT, gl.NICEST);
+        gl.hint(gl.FRAGMENT_SHADER_DERIVATIVE_HINT, gl.FASTEST);
+      }
+
+      /** Put back what drawing the card needs, and what would make reading the state confusing. */
+      function setPlainState() {
+        gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+        gl.drawBuffers([gl.BACK]);
+        gl.readBuffer(gl.BACK);
+        gl.bindVertexArray(null);
+        gl.bindBuffer(gl.PIXEL_UNPACK_BUFFER, null);
+        gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
+        gl.bindTransformFeedback(gl.TRANSFORM_FEEDBACK, null);
+        gl.activeTexture(gl.TEXTURE0);
+        for (const capability of [
+          gl.SCISSOR_TEST,
+          gl.RASTERIZER_DISCARD,
+          gl.BLEND,
+          gl.DEPTH_TEST,
+          gl.STENCIL_TEST,
+          gl.CULL_FACE,
+          gl.SAMPLE_COVERAGE,
+          gl.SAMPLE_ALPHA_TO_COVERAGE,
+          gl.POLYGON_OFFSET_FILL,
+        ]) {
+          gl.disable(capability);
+        }
+        gl.depthRange(0, 1);
+        gl.depthMask(true);
+        gl.stencilMask(0xff);
+        gl.colorMask(true, true, true, true);
+        gl.clearDepth(1);
+        gl.clearStencil(0);
+        gl.pixelStorei(gl.PACK_ALIGNMENT, 4);
+        gl.pixelStorei(gl.PACK_ROW_LENGTH, 0);
+        gl.pixelStorei(gl.PACK_SKIP_ROWS, 0);
+        gl.pixelStorei(gl.PACK_SKIP_PIXELS, 0);
+      }
+
+      const PARAMETERS = [
+        'DRAW_FRAMEBUFFER_BINDING',
+        'READ_FRAMEBUFFER_BINDING',
+        'RENDERBUFFER_BINDING',
+        'CURRENT_PROGRAM',
+        'VERTEX_ARRAY_BINDING',
+        'ARRAY_BUFFER_BINDING',
+        'ELEMENT_ARRAY_BUFFER_BINDING',
+        'PIXEL_PACK_BUFFER_BINDING',
+        'PIXEL_UNPACK_BUFFER_BINDING',
+        'UNIFORM_BUFFER_BINDING',
+        'COPY_READ_BUFFER_BINDING',
+        'COPY_WRITE_BUFFER_BINDING',
+        'TRANSFORM_FEEDBACK_BINDING',
+        'TRANSFORM_FEEDBACK_BUFFER_BINDING',
+        'TRANSFORM_FEEDBACK_ACTIVE',
+        'TRANSFORM_FEEDBACK_PAUSED',
+        'ACTIVE_TEXTURE',
+        'VIEWPORT',
+        'SCISSOR_BOX',
+        'DEPTH_RANGE',
+        'BLEND_SRC_RGB',
+        'BLEND_DST_RGB',
+        'BLEND_SRC_ALPHA',
+        'BLEND_DST_ALPHA',
+        'BLEND_EQUATION_RGB',
+        'BLEND_EQUATION_ALPHA',
+        'BLEND_COLOR',
+        'DEPTH_FUNC',
+        'DEPTH_WRITEMASK',
+        'DEPTH_CLEAR_VALUE',
+        'STENCIL_FUNC',
+        'STENCIL_REF',
+        'STENCIL_VALUE_MASK',
+        'STENCIL_WRITEMASK',
+        'STENCIL_FAIL',
+        'STENCIL_PASS_DEPTH_FAIL',
+        'STENCIL_PASS_DEPTH_PASS',
+        'STENCIL_BACK_FUNC',
+        'STENCIL_BACK_REF',
+        'STENCIL_BACK_VALUE_MASK',
+        'STENCIL_BACK_WRITEMASK',
+        'STENCIL_BACK_FAIL',
+        'STENCIL_BACK_PASS_DEPTH_FAIL',
+        'STENCIL_BACK_PASS_DEPTH_PASS',
+        'STENCIL_CLEAR_VALUE',
+        'CULL_FACE_MODE',
+        'FRONT_FACE',
+        'COLOR_WRITEMASK',
+        'COLOR_CLEAR_VALUE',
+        'SAMPLE_COVERAGE_VALUE',
+        'SAMPLE_COVERAGE_INVERT',
+        'POLYGON_OFFSET_FACTOR',
+        'POLYGON_OFFSET_UNITS',
+        'LINE_WIDTH',
+        'UNPACK_ALIGNMENT',
+        'UNPACK_FLIP_Y_WEBGL',
+        'UNPACK_PREMULTIPLY_ALPHA_WEBGL',
+        'UNPACK_COLORSPACE_CONVERSION_WEBGL',
+        'UNPACK_ROW_LENGTH',
+        'UNPACK_SKIP_ROWS',
+        'UNPACK_SKIP_PIXELS',
+        'UNPACK_IMAGE_HEIGHT',
+        'UNPACK_SKIP_IMAGES',
+        'PACK_ALIGNMENT',
+        'PACK_ROW_LENGTH',
+        'PACK_SKIP_ROWS',
+        'PACK_SKIP_PIXELS',
+        'GENERATE_MIPMAP_HINT',
+        'FRAGMENT_SHADER_DERIVATIVE_HINT',
+      ];
+      const CAPABILITIES = [
+        'SCISSOR_TEST',
+        'RASTERIZER_DISCARD',
+        'BLEND',
+        'DEPTH_TEST',
+        'STENCIL_TEST',
+        'CULL_FACE',
+        'DITHER',
+        'SAMPLE_COVERAGE',
+        'SAMPLE_ALPHA_TO_COVERAGE',
+        'POLYGON_OFFSET_FILL',
+      ];
+      const UNIT_BINDINGS = [
+        'TEXTURE_BINDING_2D',
+        'TEXTURE_BINDING_CUBE_MAP',
+        'TEXTURE_BINDING_3D',
+        'TEXTURE_BINDING_2D_ARRAY',
+        'SAMPLER_BINDING',
+      ];
+
+      // Objects are told apart by a number given at first sight.
+      const names = new Map();
+      const plain = (value) => {
+        if (value === null || typeof value !== 'object') return value;
+        if (ArrayBuffer.isView(value) || Array.isArray(value)) return Array.from(value);
+        if (!names.has(value)) names.set(value, `${value.constructor.name} ${names.size}`);
+        return names.get(value);
+      };
+
+      /** Everything about the context that drawing depends on, by name. */
+      function readState(layerFramebuffer) {
+        const state = {};
+        for (const name of PARAMETERS) state[name] = plain(gl.getParameter(gl[name]));
+        for (const name of CAPABILITIES) state[`enabled ${name}`] = gl.isEnabled(gl[name]);
+        const unit = gl.getParameter(gl.ACTIVE_TEXTURE);
+        for (let i = 0; i < 8; i++) {
+          gl.activeTexture(gl.TEXTURE0 + i);
+          for (const name of UNIT_BINDINGS)
+            state[`unit ${i} ${name}`] = plain(gl.getParameter(gl[name]));
+        }
+        gl.activeTexture(unit);
+        // What each framebuffer draws to and reads from is its own state.
+        const draw = gl.getParameter(gl.DRAW_FRAMEBUFFER_BINDING);
+        const read = gl.getParameter(gl.READ_FRAMEBUFFER_BINDING);
+        for (const [label, framebuffer] of [
+          ['canvas', null],
+          ['layer', layerFramebuffer],
+        ]) {
+          if (framebuffer === undefined || (label === 'layer' && framebuffer === null)) continue;
+          gl.bindFramebuffer(gl.FRAMEBUFFER, framebuffer);
+          state[`${label} DRAW_BUFFER0`] = gl.getParameter(gl.DRAW_BUFFER0);
+          state[`${label} READ_BUFFER`] = gl.getParameter(gl.READ_BUFFER);
+        }
+        gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, draw);
+        gl.bindFramebuffer(gl.READ_FRAMEBUFFER, read);
+        return state;
+      }
+
+      let left = null;
+      /** Called when control is about to go back to the browser. */
+      function leaveOddState(layerFramebuffer, canvasUnreadable = false) {
+        if (!odd || !webgl2 || gl.isContextLost()) return;
+        setOddState(layerFramebuffer, canvasUnreadable);
+        noteErrors('setting the awkward state');
+        left = { state: readState(layerFramebuffer), layerFramebuffer };
+      }
+      /** Called when the browser gives control back: is everything as it was left? */
+      function checkOddState(where) {
+        if (!odd || !webgl2 || left === null || gl.isContextLost()) return;
+        noteErrors(where);
+        const now = readState(left.layerFramebuffer);
+        for (const name of Object.keys(left.state)) {
+          if (JSON.stringify(now[name]) !== JSON.stringify(left.state[name])) {
+            app.stateChanges.push(
+              `${where}: ${name} was ${JSON.stringify(left.state[name])}, is ${JSON.stringify(now[name])}`,
+            );
+          }
+        }
+        app.stateChecks++;
+        left = null;
+        setPlainState();
+      }
+
+      // ------------------------------------------------------------------ the session
+
+      let session = null;
+      let lastFramebuffer;
+
+      function onFrame(time, frame) {
+        session.requestAnimationFrame(onFrame);
+        checkOddState('between two frames');
+        const layer = session.renderState.baseLayer;
+        const pose = frame.getViewerPose(app.space);
+        if (layer.framebuffer !== lastFramebuffer) {
+          lastFramebuffer = layer.framebuffer;
+          app.framebuffersSeen++;
+        }
+        if (!gl.isContextLost() && pose) {
+          gl.bindFramebuffer(gl.FRAMEBUFFER, toCanvas ? null : layer.framebuffer);
+          if (odd && webgl2 && !toCanvas && layer.framebuffer) {
+            // The awkward state pointed the layer's framebuffer nowhere.
+            gl.drawBuffers([gl.COLOR_ATTACHMENT0]);
+            gl.readBuffer(gl.COLOR_ATTACHMENT0);
+          }
+          app.statusInFrame = gl.checkFramebufferStatus(gl.FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE;
+          app.bits = {
+            alpha: gl.getParameter(gl.ALPHA_BITS),
+            depth: gl.getParameter(gl.DEPTH_BITS),
+            stencil: gl.getParameter(gl.STENCIL_BITS),
+            samples: gl.getParameter(gl.SAMPLES),
+          };
+          gl.clearColor(0, 0, 0, mode === 'immersive-vr' ? 1 : 0);
+          gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT | gl.STENCIL_BUFFER_BIT);
+          app.viewports = [];
+          for (const view of pose.views) {
+            const viewport = layer.getViewport(view);
+            app.viewports.push([viewport.x, viewport.y, viewport.width, viewport.height]);
+            drawCard(view.eye, viewport);
+          }
+          if (webgl2 && !toCanvas && layer.framebuffer && app.frames < 3) {
+            app.softEdgePixels = countSoftEdgePixels(layer, layer.getViewport(pose.views[0]));
+          }
+          noteErrors('drawing the card');
+        }
+        app.hasFramebuffer = layer.framebuffer !== null;
+        app.framebuffer = [layer.framebufferWidth, layer.framebufferHeight];
+        app.antialias = layer.antialias;
+        app.canvasDuring = [canvas.width, canvas.height];
+        app.frames++;
+        leaveOddState(layer.framebuffer, unreadable);
+      }
+
+      /**
+       * Try to draw into the layer's framebuffer when no frame is being drawn: paint all of it
+       * magenta. Says what WebGL made of it.
+       */
+      app.drawOutsideAFrame = () => {
+        const layer = session.renderState.baseLayer;
+        while (gl.getError() !== gl.NO_ERROR);
+        gl.bindFramebuffer(gl.FRAMEBUFFER, layer.framebuffer);
+        const complete = gl.checkFramebufferStatus(gl.FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE;
+        gl.disable(gl.SCISSOR_TEST);
+        gl.clearColor(1, 0, 1, 1);
+        gl.clear(gl.COLOR_BUFFER_BIT);
+        const error = gl.getError();
+        gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+        return { complete, error: `0x${error.toString(16)}` };
+      };
+
+      // Losing the context and getting it back, as a browser does when the graphics card is reset.
+      const loser = gl.getExtension('WEBGL_lose_context');
+      app.loseContext = () => loser.loseContext();
+      app.restoreContext = () => loser.restoreContext();
+      canvas.addEventListener('webglcontextlost', (event) => {
+        event.preventDefault();
+        app.contextLost++;
+      });
+      canvas.addEventListener('webglcontextrestored', () => {
+        makeResources();
+        makeSpares();
+        app.contextRestored++;
+      });
+
+      async function start() {
+        session = await navigator.xr.requestSession(mode, { optionalFeatures: ['local-floor'] });
+        app.mode = mode;
+        if (odd && webgl2) {
+          setOddState(null, false);
+          noteErrors('setting the awkward state');
+          left = { state: readState(undefined), layerFramebuffer: undefined };
+        }
+        const layer = new XRWebGLLayer(
+          session,
+          gl,
+          given({
+            alpha: flag('layerAlpha'),
+            antialias: flag('layerAntialias'),
+            depth: flag('layerDepth'),
+            stencil: flag('layerStencil'),
+            framebufferScaleFactor: query.has('scale') ? Number(query.get('scale')) : undefined,
+          }),
+        );
+        checkOddState('making the layer');
+        session.updateRenderState({ baseLayer: layer });
+        app.space = await session
+          .requestReferenceSpace('local-floor')
+          .catch(() => session.requestReferenceSpace('local'));
+        session.addEventListener('end', () => {
+          checkOddState('ending the session');
+          app.canvasAfter = [canvas.width, canvas.height];
+          session = null;
+          app.mode = null;
+        });
+        leaveOddState(layer.framebuffer);
+        session.requestAnimationFrame(onFrame);
+      }
+
+      app.end = async () => {
+        leaveOddState(session.renderState.baseLayer.framebuffer);
+        await session.end();
+      };
+
+      const enter = document.getElementById('enter');
+      if (navigator.xr) {
+        navigator.xr.isSessionSupported(mode).then((supported) => {
+          enter.disabled = !supported;
+          enter.textContent = mode === 'immersive-vr' ? 'Enter VR' : 'Enter AR';
+        });
+      }
+      enter.addEventListener('click', () => start().catch((error) => console.error(error)));
+    </script>
+  </body>
+</html>

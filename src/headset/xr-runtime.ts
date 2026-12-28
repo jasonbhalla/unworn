@@ -77,6 +77,12 @@ export interface HeadsetRuntimeOptions {
    */
   capture?: (frame: AppFrame, submission: RuntimeSubmission, opaque: boolean) => void;
   /**
+   * Whether `capture` will keep the picture of the frame the page is drawing now. Where it
+   * answers false, the page's frame is not copied to where `capture` could read it, which is
+   * work saved. Default: every picture is kept.
+   */
+  keepsPicture?: () => boolean;
+  /**
    * How long a page's frame is taken to have lasted in simulated time:
    * `'fixed'` uses the headset's `appRenderMs` (the default: reproducible on
    * any machine), `'measured'` uses the real time the page's callbacks took,
@@ -123,7 +129,7 @@ export class HeadsetRuntime implements XRRuntime, AppClient {
   private readonly options: Required<
     Pick<HeadsetRuntimeOptions, 'appTiming' | 'now' | 'depthTexture'>
   > &
-    Pick<HeadsetRuntimeOptions, 'capture' | 'onSession'>;
+    Pick<HeadsetRuntimeOptions, 'capture' | 'keepsPicture' | 'onSession'>;
 
   /** Frames the page was woken for, and frames it handed a picture back for, in this session. */
   framesBegun = 0;
@@ -414,6 +420,10 @@ export class HeadsetRuntime implements XRRuntime, AppClient {
       this.drawing = null;
     }
     if (this.options.appTiming === 'measured') return this.options.now() - started;
+  }
+
+  keepsPicture(_frame: RuntimeFrame): boolean {
+    return this.options.capture !== undefined && (this.options.keepsPicture?.() ?? true);
   }
 
   submit(_frame: RuntimeFrame, submission: RuntimeSubmission): void {

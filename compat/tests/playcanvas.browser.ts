@@ -285,9 +285,9 @@ describe('PlayCanvas in AR', () => {
     }
   });
 
-  // An XRWebGLLayer made with alpha has an alpha channel of its own in a browser, whatever the
-  // canvas has. Here the layer's framebuffer is the canvas, so a canvas without one hides the
-  // room, and the page is told so in its console. See "What does not work" in ../README.md.
+  // An XRWebGLLayer made with alpha has a framebuffer with an alpha channel, whatever the canvas
+  // has (WebXR Device API, "XRWebGLLayerInit"). `new pc.Application(canvas)` creates its WebGL
+  // context with `alpha: false`, and the room must be seen around what it draws all the same.
   describe('on a canvas that has no alpha channel', () => {
     let opaque: HeadsetPage;
     beforeAll(async () => {
@@ -302,14 +302,17 @@ describe('PlayCanvas in AR', () => {
     });
     afterAll(() => opaque.close());
 
-    it('is told in the console why the room is hidden', () => {
-      const said = opaque.logs({ limit: 50 }).map((entry) => entry.text);
-      expect(said.filter((text) => /^Unworn: .*alpha: false/.test(text))).toHaveLength(1);
-      expect(errors(opaque)).toEqual([]);
-    });
-
-    it.fails('leaves the room to be seen', async () => {
+    it('leaves the room to be seen, with nothing said about the canvas', async () => {
+      // The page is what it says: PlayCanvas draws with WebGL 2 into a canvas without alpha.
+      expect(
+        await opaque.evaluate(
+          '[application.graphicsDevice.isWebGL2, application.graphicsDevice.gl.getContextAttributes().alpha]',
+        ),
+      ).toEqual([true, false]);
       expect(await blackForTheWearer(opaque)).toBeLessThan(0.5);
+      const said = opaque.logs({ limit: 50 }).map((entry) => entry.text);
+      expect(said.filter((text) => /^Unworn: /.test(text))).toEqual([]);
+      expect(errors(opaque)).toEqual([]);
     });
   });
 });

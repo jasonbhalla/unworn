@@ -349,6 +349,7 @@ export class Unworn {
     });
     this.runtime = new HeadsetRuntime(this.headset, {
       capture: (frame, submission, opaque) => this.capture(frame, submission, opaque),
+      keepsPicture: () => this.keepPictures,
       onSession: (mode) => (mode ? this.sessionStarted(mode) : this.sessionEnded()),
       depthTexture: options.depthTexture ?? 'depth-buffer',
     });
@@ -804,12 +805,19 @@ export class Unworn {
   ): void {
     const [left, right] = submission.viewports;
     if (!left || !right || !this.keepPictures) return;
+    // The frame lies at the canvas's bottom-left corner. A canvas that cannot hold the frame's
+    // alpha in its own alpha channel holds it as grey in a second copy of the frame.
+    const alpha = submission.alphaRegion ?? null;
     this.ensureView().setAppImage(
       frame,
       submission.canvas as TexImageSource,
-      { width: submission.framebufferWidth, height: submission.framebufferHeight },
+      {
+        width: submission.canvasWidth ?? submission.framebufferWidth,
+        height: submission.canvasHeight ?? submission.framebufferHeight,
+      },
       { left, right },
       opaque,
+      alpha && { x: alpha.x, y: alpha.y },
     );
   }
 

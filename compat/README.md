@@ -128,9 +128,9 @@ Each line is a test in [`tests/`](tests/). "Reported" is a value the library gav
 - AR with depth as a texture (`?depth=gpu`): the shader of PlayCanvas's manual, reading the
   texture PlayCanvas hands it, draws the same distances at five points of the view as `getDepth()`
   gives in script, within 15 cm, and the right way up (drawn against reported).
-- AR on a canvas without an alpha channel (`?canvas=opaque`): the room is hidden. **Does not
-  work**, see below; the test is marked as expected to fail. Another test checks that the page is
-  told why in its console.
+- AR on a canvas without an alpha channel (`?canvas=opaque`, made as
+  `new pc.Application(canvas)` makes it): the room is seen around what the app draws (the
+  wearer's picture), and nothing is written to the console about the canvas.
 
 Run times, for the whole folder: 13 s on a machine with a graphics card, 19 s with
 `UNWORN_CHROME_ARGS=--disable-gpu`, where Chrome draws in software as it does on the machines
@@ -138,20 +138,18 @@ that run the tests for every change.
 
 ## What does not work
 
-**A canvas without an alpha channel hides the room in AR.** In a browser, an `XRWebGLLayer` made
-with `alpha` (the default) has a framebuffer with an alpha channel, whatever the canvas has. On
-the simulated headset the layer's framebuffer is the canvas (see "Known deviations" in
-[`docs/webxr.md`](../docs/webxr.md#known-deviations-from-a-browser)), so when the WebGL context was
-created with `alpha: false`, what the page leaves clear is black and not see-through. Unworn says
-so in the page's console when such a layer is made. Among these libraries it shows with
-PlayCanvas: `new pc.Application(canvas)` creates its context with `alpha: false` unless told
-otherwise
+**A canvas without an alpha channel hides the room in AR, on a WebGL 1 context only.** An
+`XRWebGLLayer` made with `alpha` (the default) has a framebuffer with an alpha channel, whatever
+the canvas has. On the simulated headset that holds for a WebGL 2 context, which all three
+libraries use here: `new pc.Application(canvas)` of PlayCanvas creates its context with
+`alpha: false` unless told otherwise
 ([`application.js`](https://github.com/playcanvas/engine/blob/v2.25.0/src/framework/application.js#L206)),
-where `createGraphicsDevice()`, which PlayCanvas's manual and examples use and this page does too,
-creates it with an alpha channel
-([`graphics-device.js`](https://github.com/playcanvas/engine/blob/v2.25.0/src/platform/graphics/graphics-device.js#L924)).
-three.js creates its context without one unless the renderer is made with `alpha: true`, as its
-AR examples are. A-Frame and Babylon.js create theirs with one.
+and the room is seen around what it draws (`?canvas=opaque`, checked by a test). On a WebGL 1
+context the layer's framebuffer is still the canvas (see "Known deviations" in
+[`docs/webxr.md`](../docs/webxr.md#known-deviations-from-a-browser)), so a context created with
+`alpha: false` leaves what the page keeps clear black and not see-through; Unworn says so in the
+page's console when such a layer is made. None of the pages here uses WebGL 1, and no test here
+covers it.
 
 **A-Frame's `laser-controls` do not take up the simulated controllers.** No `controllerconnected`
 event fires, and no laser is drawn. The simulated controllers list only generic profiles

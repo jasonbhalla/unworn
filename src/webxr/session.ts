@@ -37,13 +37,16 @@ import {
 import type { ConstructKey } from './internal.js';
 import {
   XRWebGLLayer,
-  canvasOfLayer,
-  clearLayerFramebuffer,
+  beginLayerFrame,
+  endLayerFrame,
   fitLayerCanvas,
   layerFramebufferSize,
+  layerHandedOver,
   layerViewport,
   sessionOfLayer,
 } from './layer.js';
+import type { LayerPicture } from './layer.js';
+import { resizeCanvas } from './layer-buffers.js';
 import type {
   RuntimeFrame,
   RuntimeInput,
@@ -249,6 +252,7 @@ export class XRSession extends EventTarget {
       hitTestSources: new Set(),
       transientHitTestSources: new Set(),
       canvasSizes: new Map(),
+      layerBuffers: new Set(),
       depth: setup.depth === null ? null : { ...setup.depth },
       domOverlayType: null,
       lastFrameRate: immersive ? setup.runtime.frameRate() : null,
@@ -946,8 +950,9 @@ function runAnimationFrame(state: SessionState, data: FrameData): void {
   // "A frame should be rendered" only with a base layer; a hidden session gets no callbacks.
   if (render.baseLayer === null || state.visibilityState === 'hidden') return;
   if (state.callbacks.length === 0) return;
-  // A device's framebuffer starts every frame cleared.
-  if (state.immersive) clearLayerFramebuffer(render.baseLayer);
+  const layer = render.baseLayer;
+  // A device's framebuffer starts every frame cleared, and can be drawn to from here on.
+  if (state.immersive) beginLayerFrame(layer);
   const running = state.callbacks;
   state.callbacks = [];
   state.runningCallbacks = running;
@@ -961,6 +966,7 @@ function runAnimationFrame(state: SessionState, data: FrameData): void {
   const frame = new XRFrame(CONSTRUCT, frameState);
   state.animationFrame = frameState;
   let invoked = 0;
+  let picture: LayerPicture | null = null;
   try {
     for (const entry of running) {
       if (entry.cancelled) continue;
@@ -977,19 +983,33 @@ function runAnimationFrame(state: SessionState, data: FrameData): void {
     state.runningCallbacks = [];
     frameState.active = false;
     state.animationFrame = null;
+    // The frame is over for the layer too, whatever happened in it: its framebuffer takes no
+    // more drawing, and what was drawn is put where the device can take it.
+    if (state.immersive) {
+      const drawn = invoked > 0 && !state.ended;
+      const wanted = drawn && (state.runtime.keepsPicture?.(data.runtimeFrame) ?? true);
+      picture = endLayerFrame(layer, drawn, wanted);
+    }
   }
-  if (invoked === 0 || !state.immersive || state.ended) return;
-  const layer = render.baseLayer;
+  // Nothing is handed over when no callback ran, or when there is no picture (a lost context).
+  if (picture === null) return;
   const size = layerFramebufferSize(layer);
-  state.runtime.submit(data.runtimeFrame, {
-    canvas: canvasOfLayer(layer),
-    framebufferWidth: size.width,
-    framebufferHeight: size.height,
-    viewports: data.views.map((_, index) => layerViewport(layer, index)),
-    depthNear: render.depthNear,
-    depthFar: render.depthFar,
-    passthroughFullyObscured: render.passthroughFullyObscured,
-  });
+  try {
+    state.runtime.submit(data.runtimeFrame, {
+      canvas: picture.canvas,
+      canvasWidth: picture.canvasWidth,
+      canvasHeight: picture.canvasHeight,
+      alphaRegion: picture.alphaRegion,
+      framebufferWidth: size.width,
+      framebufferHeight: size.height,
+      viewports: data.views.map((_, index) => layerViewport(layer, index)),
+      depthNear: render.depthNear,
+      depthFar: render.depthFar,
+      passthroughFullyObscured: render.passthroughFullyObscured,
+    });
+  } finally {
+    layerHandedOver(layer);
+  }
 }
 
 /** WebXR Device API, "apply the pending render state". */
@@ -1071,11 +1091,12 @@ export function shutdownSession(session: XRSession, byRuntime: boolean): void {
   // Give each canvas its size back, unless the page has resized it since and so owns its size.
   for (const [canvas, saved] of state.canvasSizes) {
     if (canvas.width === saved.ours.width && canvas.height === saved.ours.height) {
-      if (canvas.width !== saved.width) canvas.width = saved.width;
-      if (canvas.height !== saved.height) canvas.height = saved.height;
+      resizeCanvas(saved.gl, canvas, saved.width, saved.height);
     }
   }
   state.canvasSizes.clear();
+  for (const buffers of state.layerBuffers) buffers.release();
+  state.layerBuffers.clear();
   state.onShutdown();
   if (state.immersive && !byRuntime) state.runtime.endSession();
   queueMicrotask(() => {

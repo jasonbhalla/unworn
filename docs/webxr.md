@@ -8,9 +8,10 @@ interface in [`src/webxr/runtime.ts`](../src/webxr/runtime.ts).
 
 The layer is written from the specifications: the WebXR Device API, and the Gamepads, Augmented
 Reality, Hand Input, Hit Test, DOM Overlays and Depth Sensing modules. It has no run-time
-dependencies, and it runs in Node as well as in a browser, which is how its tests run. The only
-WebGL calls it makes are clearing the session's canvas before each frame and filling the textures
-of depth sensing.
+dependencies, and it runs in Node as well as in a browser, which is how its tests run. The WebGL
+calls it makes are those of a layer's framebuffer (making it, clearing it, and copying each
+finished frame into the page's canvas) and filling the textures of depth sensing; all of them leave
+the page's WebGL state as they found it.
 
 ## Using it
 
@@ -57,26 +58,26 @@ they load, and three.js looks for `XRWebGLBinding` when its renderer is construc
 
 ### Interfaces
 
-| Interface                                                                                              | Status      | Notes                                                                                                                                                                                                                                                                                                                               |
-| ------------------------------------------------------------------------------------------------------ | ----------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `XRSystem` (`navigator.xr`)                                                                            | Implemented | `isSessionSupported`, `requestSession`, `devicechange`. One immersive session at a time; any number of inline sessions.                                                                                                                                                                                                             |
-| `XRSession`                                                                                            | Implemented | Frame loop, render state, reference spaces, input sources, `end`, visibility, `enabledFeatures`, `frameRate`, `supportedFrameRates`, `updateTargetFrameRate`, `environmentBlendMode`, `interactionMode`, `domOverlayState`, `depthUsage`, `depthDataFormat`, `depthType`, `depthActive`, `pauseDepthSensing`, `resumeDepthSensing`. |
-| `XRRenderState`                                                                                        | Partial     | `depthNear`, `depthFar`, `inlineVerticalFieldOfView`, `baseLayer`, `passthroughFullyObscured`. No `layers` attribute.                                                                                                                                                                                                               |
-| `XRFrame`                                                                                              | Implemented | `session`, `predictedDisplayTime`, `getViewerPose`, `getPose`, `getJointPose`, `fillJointRadii`, `fillPoses`, `getHitTestResults`, `getHitTestResultsForTransientInput`, `getDepthInformation`.                                                                                                                                     |
-| `XRSpace`, `XRReferenceSpace`, `XRBoundedReferenceSpace`                                               | Implemented | All five reference space types, `getOffsetReferenceSpace`, `boundsGeometry`, the `reset` event.                                                                                                                                                                                                                                     |
-| `XRRigidTransform`                                                                                     | Implemented | Constructor validation, `position`, `orientation`, `matrix`, `inverse`.                                                                                                                                                                                                                                                             |
-| `XRPose`, `XRViewerPose`                                                                               | Implemented | `transform`, `emulatedPosition`, `linearVelocity`, `angularVelocity`, `views`.                                                                                                                                                                                                                                                      |
-| `XRView`, `XRViewport`                                                                                 | Implemented | `eye`, `index`, `projectionMatrix`, `transform`, `requestViewportScale`. `recommendedViewportScale` is always `null`; `isFirstPersonObserver` is always `false`.                                                                                                                                                                    |
-| `XRLayer`, `XRWebGLLayer`                                                                              | Partial     | The framebuffer is the page's canvas (`framebuffer` is `null`), cleared before each frame, see below. `fixedFoveation` is always `null`. `getViewport`, `getNativeFramebufferScaleFactor`, `framebufferScaleFactor`.                                                                                                                |
-| `XRInputSource`, `XRInputSourceArray`                                                                  | Implemented | `handedness`, `targetRayMode`, `targetRaySpace`, `gripSpace`, `profiles`, `gamepad`, `hand`, `skipRendering`; `inputSources` and `trackedSources`.                                                                                                                                                                                  |
-| `Gamepad` of an input source                                                                           | Implemented | `id` `''`, `index` −1, `connected`, `timestamp`, `mapping` (`'xr-standard'` or `''`), live `buttons` and `axes`, `hapticActuators[0].pulse()`. `vibrationActuator` is `null`.                                                                                                                                                       |
-| `XRHand`, `XRJointSpace`, `XRJointPose`                                                                | Implemented | The 25 joints in specification order, as a read-only map.                                                                                                                                                                                                                                                                           |
-| `XRRay`                                                                                                | Implemented | Both constructor forms, `origin`, `direction`, `matrix`.                                                                                                                                                                                                                                                                            |
-| `XRHitTestSource`, `XRTransientInputHitTestSource`, `XRHitTestResult`, `XRTransientInputHitTestResult` | Partial     | Hit tests are answered by the runtime. `XRHitTestResult.createAnchor` is not provided.                                                                                                                                                                                                                                              |
-| `XRDepthInformation`, `XRCPUDepthInformation`                                                          | Implemented | `width`, `height`, `normDepthBufferFromNormView`, `rawValueToMeters`, `projectionMatrix`, `transform`; `data`, `getDepthInMeters`. See [Depth sensing](#depth-sensing).                                                                                                                                                             |
-| `XRWebGLDepthInformation`                                                                              | Partial     | `texture`, `textureType`, `imageIndex`. The texture is an ordinary texture of the page's context, not an opaque one. Has three members that are not in the specification: `isValid`, `depthNear`, `depthFar`.                                                                                                                       |
-| `XRWebGLBinding`                                                                                       | Partial     | The constructor and `getDepthInformation(view)` only. Nothing of the WebXR Layers API.                                                                                                                                                                                                                                              |
-| `XRSessionEvent`, `XRInputSourceEvent`, `XRInputSourcesChangeEvent`, `XRReferenceSpaceEvent`           | Implemented | Constructible by pages. Every event target supports `addEventListener` and its `on<event>` attributes.                                                                                                                                                                                                                              |
+| Interface                                                                                              | Status      | Notes                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
+| ------------------------------------------------------------------------------------------------------ | ----------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `XRSystem` (`navigator.xr`)                                                                            | Implemented | `isSessionSupported`, `requestSession`, `devicechange`. One immersive session at a time; any number of inline sessions.                                                                                                                                                                                                                                                                                                                                                    |
+| `XRSession`                                                                                            | Implemented | Frame loop, render state, reference spaces, input sources, `end`, visibility, `enabledFeatures`, `frameRate`, `supportedFrameRates`, `updateTargetFrameRate`, `environmentBlendMode`, `interactionMode`, `domOverlayState`, `depthUsage`, `depthDataFormat`, `depthType`, `depthActive`, `pauseDepthSensing`, `resumeDepthSensing`.                                                                                                                                        |
+| `XRRenderState`                                                                                        | Partial     | `depthNear`, `depthFar`, `inlineVerticalFieldOfView`, `baseLayer`, `passthroughFullyObscured`. No `layers` attribute.                                                                                                                                                                                                                                                                                                                                                      |
+| `XRFrame`                                                                                              | Implemented | `session`, `predictedDisplayTime`, `getViewerPose`, `getPose`, `getJointPose`, `fillJointRadii`, `fillPoses`, `getHitTestResults`, `getHitTestResultsForTransientInput`, `getDepthInformation`.                                                                                                                                                                                                                                                                            |
+| `XRSpace`, `XRReferenceSpace`, `XRBoundedReferenceSpace`                                               | Implemented | All five reference space types, `getOffsetReferenceSpace`, `boundsGeometry`, the `reset` event.                                                                                                                                                                                                                                                                                                                                                                            |
+| `XRRigidTransform`                                                                                     | Implemented | Constructor validation, `position`, `orientation`, `matrix`, `inverse`.                                                                                                                                                                                                                                                                                                                                                                                                    |
+| `XRPose`, `XRViewerPose`                                                                               | Implemented | `transform`, `emulatedPosition`, `linearVelocity`, `angularVelocity`, `views`.                                                                                                                                                                                                                                                                                                                                                                                             |
+| `XRView`, `XRViewport`                                                                                 | Implemented | `eye`, `index`, `projectionMatrix`, `transform`, `requestViewportScale`. `recommendedViewportScale` is always `null`; `isFirstPersonObserver` is always `false`.                                                                                                                                                                                                                                                                                                           |
+| `XRLayer`, `XRWebGLLayer`                                                                              | Partial     | In an immersive session on a WebGL 2 context the layer has a framebuffer of its own, with the `alpha`, `depth`, `stencil` and `antialias` it was made with, cleared before each frame. On a WebGL 1 context the framebuffer is the page's canvas (`framebuffer` is `null`). See [below](#the-framebuffer-of-a-layer). `ignoreDepthValues` is always `true`; `fixedFoveation` is always `null`. `getViewport`, `getNativeFramebufferScaleFactor`, `framebufferScaleFactor`. |
+| `XRInputSource`, `XRInputSourceArray`                                                                  | Implemented | `handedness`, `targetRayMode`, `targetRaySpace`, `gripSpace`, `profiles`, `gamepad`, `hand`, `skipRendering`; `inputSources` and `trackedSources`.                                                                                                                                                                                                                                                                                                                         |
+| `Gamepad` of an input source                                                                           | Implemented | `id` `''`, `index` −1, `connected`, `timestamp`, `mapping` (`'xr-standard'` or `''`), live `buttons` and `axes`, `hapticActuators[0].pulse()`. `vibrationActuator` is `null`.                                                                                                                                                                                                                                                                                              |
+| `XRHand`, `XRJointSpace`, `XRJointPose`                                                                | Implemented | The 25 joints in specification order, as a read-only map.                                                                                                                                                                                                                                                                                                                                                                                                                  |
+| `XRRay`                                                                                                | Implemented | Both constructor forms, `origin`, `direction`, `matrix`.                                                                                                                                                                                                                                                                                                                                                                                                                   |
+| `XRHitTestSource`, `XRTransientInputHitTestSource`, `XRHitTestResult`, `XRTransientInputHitTestResult` | Partial     | Hit tests are answered by the runtime. `XRHitTestResult.createAnchor` is not provided.                                                                                                                                                                                                                                                                                                                                                                                     |
+| `XRDepthInformation`, `XRCPUDepthInformation`                                                          | Implemented | `width`, `height`, `normDepthBufferFromNormView`, `rawValueToMeters`, `projectionMatrix`, `transform`; `data`, `getDepthInMeters`. See [Depth sensing](#depth-sensing).                                                                                                                                                                                                                                                                                                    |
+| `XRWebGLDepthInformation`                                                                              | Partial     | `texture`, `textureType`, `imageIndex`. The texture is an ordinary texture of the page's context, not an opaque one. Has three members that are not in the specification: `isValid`, `depthNear`, `depthFar`.                                                                                                                                                                                                                                                              |
+| `XRWebGLBinding`                                                                                       | Partial     | The constructor and `getDepthInformation(view)` only. Nothing of the WebXR Layers API.                                                                                                                                                                                                                                                                                                                                                                                     |
+| `XRSessionEvent`, `XRInputSourceEvent`, `XRInputSourcesChangeEvent`, `XRReferenceSpaceEvent`           | Implemented | Constructible by pages. Every event target supports `addEventListener` and its `on<event>` attributes.                                                                                                                                                                                                                                                                                                                                                                     |
 
 Events fired: on a session `end`, `visibilitychange`, `inputsourceschange`,
 `trackedsourceschange`, `selectstart`, `select`, `selectend`, `squeezestart`, `squeeze`,
@@ -121,25 +122,82 @@ left out of `session.enabledFeatures`.
 
 ## How frames, canvases and spaces work
 
-### The framebuffer is the page's canvas
+### The framebuffer of a layer
 
-`XRWebGLLayer.framebuffer` is `null`, which WebGL takes to mean the canvas, so a page draws both
-eyes into its own canvas side by side. When a layer is created for an immersive session the canvas
-is resized to `runtime.framebufferSize()` times the layer's `framebufferScaleFactor` (clamped to
-0.05–4), and `framebufferWidth` and `framebufferHeight` report the canvas's drawing buffer.
-`getViewport(view)` returns the runtime's viewport for the view, scaled to that buffer. When the
-session ends, the canvas gets back the size it had. If the page itself resizes the canvas during
-the session, the layer sizes it again at the next frame and restores the page's newer size at the
-end.
+In an immersive session on a WebGL 2 context, an `XRWebGLLayer` has a framebuffer of its own, made
+after the specification's ["opaque framebuffer"](https://www.w3.org/TR/webxr/#opaque-framebuffer):
 
-Before the callbacks of each frame of an immersive session, the layer clears the canvas's drawing
-buffer: colour to (0, 0, 0, 0), depth to 1, stencil to 0. The specification requires this of a
-device's framebuffer whatever `preserveDrawingBuffer` says, and renderers count on it: three.js
-does not clear at all while depth sensing is on. The clear goes to the canvas whatever
-framebuffer the page left bound, with the scissor test, rasterizer discard and the write masks
-set aside; all of that, and the clear values, are put back before the callbacks run. A frame in
-which no callback is waiting is not cleared, and neither is the canvas of an inline session,
-which is the page's own.
+- `layer.framebuffer` is a `WebGLFramebuffer` of the page's context. Its size is
+  `runtime.framebufferSize()` times the layer's `framebufferScaleFactor` (clamped to 0.05–4, and to
+  the largest buffer the context can make), and `framebufferWidth` and `framebufferHeight` report
+  it. The eyes are drawn into it side by side: `getViewport(view)` returns the runtime's viewport
+  for the view, scaled to it.
+- It has what the layer was made with, whatever the canvas has: an alpha channel unless
+  `alpha: false`, a depth buffer unless `depth: false`, a stencil buffer with `stencil: true`, and
+  four samples a pixel unless `antialias: false`. `layer.antialias` says whether it is
+  multisampled.
+- It can be drawn to only while a frame's `requestAnimationFrame` callbacks run. Outside them it
+  is not complete, and clearing it, drawing to it or reading from it raises
+  `INVALID_FRAMEBUFFER_OPERATION`.
+- It starts every frame cleared: colour to (0, 0, 0, 0), depth to 1, stencil to 0, whatever
+  `preserveDrawingBuffer` says. Renderers count on it: three.js does not clear at all while depth
+  sensing is on.
+- Only what is drawn into it reaches the device. A page that draws its frame to the default
+  framebuffer (`bindFramebuffer(FRAMEBUFFER, null)`) shows nothing on the headset, where it would
+  have shown its frame while the canvas was the framebuffer.
+
+**How a frame leaves the page's context.** The emulated device draws in a WebGL context of its
+own, and one context can take nothing from another but its canvas. So when a frame's callbacks
+have returned, the layer resolves the framebuffer and copies its colour into the page's canvas
+with one draw, and the runtime is handed the canvas. (`blitFramebuffer` cannot make this copy:
+measured in Chrome 159, a blit into the drawing buffer of an antialiased canvas is refused with
+`INVALID_OPERATION`.) For that the canvas has the framebuffer's size for as long as the session
+lasts, and whatever the page itself drew into the canvas is written over. The frame's alpha
+travels in one of three ways:
+
+- in the canvas's own alpha channel, when the context has one and holds premultiplied colour (the
+  defaults of `getContext`). The specification has the compositor take a layer's colour as
+  premultiplied whatever the context's `premultipliedAlpha`, so the frame fits such a canvas as it
+  is;
+- above the colour, as grey, in a canvas that is twice as high as the frame, when the context was
+  created with `alpha: false` or `premultipliedAlpha: false`. `RuntimeSubmission.alphaRegion` says
+  where;
+- not at all, when the device does not use it: a layer made with `alpha: false`, or a session
+  whose blend mode is `'opaque'`. The canvas is then written opaque.
+
+Each canvas gets a path of its own because the second costs more than the first: measured in
+Chrome 159 at 2560 × 1280, the copy into the canvas and the upload into the device's context took
+1.2 ms with the alpha in the canvas and 1.5 ms with the alpha above it on an antialiased canvas
+with a graphics card, and 21 ms against 48 ms in software.
+
+When the session ends, the canvas gets back the size it had. If the page itself resizes the canvas
+during the session, the layer sizes it again at the next frame and restores the page's newer size
+at the end.
+
+**The page's WebGL state.** The layer works in the page's context between the page's own calls,
+and puts back every piece of state it changes: the framebuffers bound for drawing and for reading,
+their draw buffers and read buffer, the program, the vertex array, the active unit's texture and
+sampler, the bound renderbuffer, the viewport, the colour, depth and stencil write masks, and the
+capabilities that bear on a draw or a clear (scissor test, rasterizer discard, blending, depth
+test, stencil test, face culling, dithering, sample coverage, alpha to coverage). It clears with
+`clearBuffer` calls, which take their values as arguments, and makes its texture with
+`texStorage2D`, so the clear values, the pixel-store parameters and the unpack buffer are never
+involved. What is not covered is listed under
+[Known deviations](#known-deviations-from-a-browser).
+
+**Where the canvas is still the framebuffer.** `framebuffer` is `null`, which WebGL takes to mean
+the canvas, in two cases:
+
+- an inline session, as the specification says. Its canvas is the page's own: it is neither
+  resized nor cleared;
+- an immersive session on a WebGL 1 context. The canvas is resized as above, and cleared before
+  the callbacks of each frame as the framebuffer would be: the clear goes to the canvas whatever
+  framebuffer the page left bound, with the scissor test and the write masks set aside, and all
+  of that, with the clear values, is put back before the callbacks run. The frame has the
+  canvas's own alpha, depth, stencil and antialiasing, and a page that draws to the default
+  framebuffer is drawing its frame.
+
+A frame in which no callback is waiting is neither cleared nor copied.
 
 ### Reference spaces
 
@@ -153,16 +211,19 @@ each time they are asked for.
 A frame is everything that happens inside one call of `hooks.onFrame(frame)` by the runtime, in
 this order:
 
-1. The canvas of the base layer is fitted to the device's framebuffer size.
+1. The canvas and the framebuffer of the base layer are fitted to the device's framebuffer size.
 2. Input sources are compared with the previous frame: actions on sources that have gone are
    ended, `inputsourceschange` is fired, then `selectstart`, `select`, `selectend` and the squeeze
    events for changes of `selecting` and `squeezing`.
 3. If the session has a base layer and is not hidden, and callbacks registered with
-   `requestAnimationFrame()` are waiting, the canvas of an immersive session is cleared and the
-   callbacks run, each with the frame's time and one `XRFrame` that is active only until they
-   return. Callbacks registered during the frame run in the next one. An exception in a callback
+   `requestAnimationFrame()` are waiting, the framebuffer of an immersive session's layer is
+   opened for drawing (it was cleared when the frame before ended; where the canvas is the
+   framebuffer, the canvas is cleared now) and the callbacks run, each with the frame's time and
+   one `XRFrame` that is active only until they return. Callbacks registered during the frame run in the next one. An exception in a callback
    is reported and does not stop the others.
-4. If any callback ran, `runtime.submit()` is called with the canvas and the viewports that were
+4. If any callback ran, the layer's framebuffer is copied into the canvas (unless the runtime's
+   `keepsPicture()` says that it will not look at this frame), cleared for the next frame and
+   closed to drawing, and `runtime.submit()` is called with the canvas and the viewports that were
    used.
 5. Changes requested with `updateRenderState()` are applied.
 
@@ -475,24 +536,25 @@ can be written and tested in Node. Poses are `{ p, q }` objects as in
 [conventions.md](conventions.md): `originFromViewer` maps points of the head into the tracking
 origin.
 
-| Member                                                         | Purpose                                                                                                                                                |
-| -------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `supportsMode(mode)`                                           | Whether `immersive-vr` or `immersive-ar` sessions can run.                                                                                             |
-| `supportedFeatures(mode)`                                      | The feature descriptors the device can grant for a mode.                                                                                               |
-| `environmentBlendMode(mode)`, `interactionMode?(mode)`         | Reported by the session's attributes of the same names.                                                                                                |
-| `views(mode)`                                                  | Per view: eye, field of view as tangents, viewport, and the eye's pose in the head. Asked every frame.                                                 |
-| `framebufferSize(mode)`, `nativeFramebufferScaleFactor?(mode)` | The recommended size of the canvas for all views together, and the factor to native resolution.                                                        |
-| `originHeightAboveFloor()`, `bounds()`                         | Where the floor is, and the play area (or `null`).                                                                                                     |
-| `frameRate()`, `supportedFrameRates()`, `setFrameRate?(rate)`  | Behind `frameRate`, `supportedFrameRates` and `updateTargetFrameRate()`.                                                                               |
-| `hitTest(origin, direction, entityTypes)`                      | Cast a ray given in the tracking origin; return hit poses nearest first, +Y along the surface normal.                                                  |
-| `startSession(mode, hooks, info)`                              | An immersive session begins. `hooks` is how the runtime calls back; `info` has the granted features, the DOM overlay root and the depth configuration. |
-| `submit(frame, submission)`                                    | The page has drawn a frame: the canvas, its size, the viewports used, and the depth range.                                                             |
-| `endSession()`                                                 | The page ended the session.                                                                                                                            |
-| `inlineFrame?(time)`                                           | Head pose and inputs for a frame of an inline session.                                                                                                 |
-| `hapticPulse?(inputId, intensity, durationMs)`                 | Vibrate a controller.                                                                                                                                  |
-| `depthSupport?(mode)`                                          | What the device offers for depth sensing: usages, data formats, optionally kinds of depth and the texture encoding; or `null`.                         |
-| `depthImage?(frame, viewIndex)`                                | The depth image for one view of a frame, or `null`.                                                                                                    |
-| `setDeviceChangeListener?(listener)`                           | Lets the runtime announce that the device changed, which ends sessions and fires `devicechange`.                                                       |
+| Member                                                         | Purpose                                                                                                                                                                           |
+| -------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `supportsMode(mode)`                                           | Whether `immersive-vr` or `immersive-ar` sessions can run.                                                                                                                        |
+| `supportedFeatures(mode)`                                      | The feature descriptors the device can grant for a mode.                                                                                                                          |
+| `environmentBlendMode(mode)`, `interactionMode?(mode)`         | Reported by the session's attributes of the same names.                                                                                                                           |
+| `views(mode)`                                                  | Per view: eye, field of view as tangents, viewport, and the eye's pose in the head. Asked every frame.                                                                            |
+| `framebufferSize(mode)`, `nativeFramebufferScaleFactor?(mode)` | The recommended size of the framebuffer for all views together, and the factor to native resolution.                                                                              |
+| `originHeightAboveFloor()`, `bounds()`                         | Where the floor is, and the play area (or `null`).                                                                                                                                |
+| `frameRate()`, `supportedFrameRates()`, `setFrameRate?(rate)`  | Behind `frameRate`, `supportedFrameRates` and `updateTargetFrameRate()`.                                                                                                          |
+| `hitTest(origin, direction, entityTypes)`                      | Cast a ray given in the tracking origin; return hit poses nearest first, +Y along the surface normal.                                                                             |
+| `startSession(mode, hooks, info)`                              | An immersive session begins. `hooks` is how the runtime calls back; `info` has the granted features, the DOM overlay root and the depth configuration.                            |
+| `keepsPicture?(frame)`                                         | Whether the runtime will read the picture of this frame. `false` spares the page's context the copy into the canvas; `submit()` is called all the same.                           |
+| `submit(frame, submission)`                                    | The page has drawn a frame: the canvas that holds it, the frame's size, where its alpha is when the canvas's own channel cannot hold it, the viewports used, and the depth range. |
+| `endSession()`                                                 | The page ended the session.                                                                                                                                                       |
+| `inlineFrame?(time)`                                           | Head pose and inputs for a frame of an inline session.                                                                                                                            |
+| `hapticPulse?(inputId, intensity, durationMs)`                 | Vibrate a controller.                                                                                                                                                             |
+| `depthSupport?(mode)`                                          | What the device offers for depth sensing: usages, data formats, optionally kinds of depth and the texture encoding; or `null`.                                                    |
+| `depthImage?(frame, viewIndex)`                                | The depth image for one view of a frame, or `null`.                                                                                                                               |
+| `setDeviceChangeListener?(listener)`                           | Lets the runtime announce that the device changed, which ends sessions and fires `devicechange`.                                                                                  |
 
 The hooks the runtime calls during a session:
 
@@ -556,8 +618,14 @@ the lining up.
   delivered while one is being processed is ignored, as are frames delivered before `startSession`
   returns.
 - Read the image inside `submit()`. It is called synchronously, after the page's callbacks, while
-  the canvas still holds the frame. Use `submission.viewports`, not the viewports of `views()`: the
-  page may have asked for a smaller framebuffer or viewport.
+  the canvas still holds the frame and the layer sees to it that the browser can copy it. Use
+  `submission.viewports`, not the viewports of `views()`: the page may have asked for a smaller
+  framebuffer or viewport.
+- The frame is the bottom-left `framebufferWidth` × `framebufferHeight` pixels of the canvas, its
+  colour premultiplied by alpha. When `submission.alphaRegion` is given, the canvas is opaque and
+  the frame's alpha is the grey level of that rectangle (see
+  [The framebuffer of a layer](#the-framebuffer-of-a-layer)); a runtime that does not read it
+  shows every frame of such a canvas opaque.
 - An input source keeps its identity for as long as its `id` and its fixed properties
   (handedness, target ray mode, profiles, whether it has a grip, a gamepad and its button count, a
   hand) stay the same. Report loss of tracking with `null` poses, and for a hand with `null` joint
@@ -574,18 +642,69 @@ the lining up.
 
 - **No user gesture needed** by default, and no permission prompt. Set `requireUserActivation` to
   get the `SecurityError` a browser would throw.
-- **`XRWebGLLayer.framebuffer` is `null`** for immersive sessions; a browser provides an opaque
-  framebuffer. Consequences: the canvas is resized during the session; `antialias` reports the
-  antialiasing of the context, not the `antialias` requested for the layer; the `depth`,
-  `stencil` and `alpha` members of `XRWebGLLayerInit` have no effect; `ignoreDepthValues` is
-  always `true`. The canvas is cleared before each frame as an opaque framebuffer is, with one
-  gap: if the page has set the draw buffer of the canvas to `NONE`, its colour is not cleared.
-- **A canvas without an alpha channel hides the real world.** This follows from the last point.
-  A browser's layer has an alpha channel of its own unless it is made with `alpha: false`; here a
-  WebGL context created with `alpha: false` leaves nothing see-through, so in a session whose
-  blend mode is `'alpha-blend'` the page's picture covers the room. `new pc.Application(canvas)`
-  of PlayCanvas and three.js's `WebGLRenderer` without `alpha: true` create such contexts. The
-  layer writes a warning to the console when it is made on one.
+- **The framebuffer of an `XRWebGLLayer` is an ordinary framebuffer object** of the page's
+  context, where a browser provides an opaque one
+  ([specification](https://www.w3.org/TR/webxr/#opaque-framebuffer)). What a page can see of the
+  difference:
+  - The page can inspect, change and delete its attachments. The specification has
+    `framebufferTexture2D`, `framebufferRenderbuffer`, `deleteFramebuffer` and
+    `getFramebufferAttachmentParameter` fail with `INVALID_OPERATION`. A page that changes them
+    changes what it draws into.
+  - Outside a frame's callbacks, `checkFramebufferStatus` answers
+    `FRAMEBUFFER_INCOMPLETE_MISSING_ATTACHMENT`, where the specification asks for
+    `FRAMEBUFFER_UNSUPPORTED`. Clearing, drawing and reading raise `INVALID_FRAMEBUFFER_OPERATION`
+    as specified.
+  - Every frame in which a callback ran is handed to the device, also one in which nothing was
+    drawn into the framebuffer, which is then transparent. The specification presents a frame
+    only if the framebuffer was drawn to or cleared since the frame before.
+  - The page's canvas is resized for the session and holds a copy of each frame, with the frame's
+    alpha above it when the context has no alpha channel or no premultiplied colour.
+  - After a WebGL context was lost and restored, `layer.framebuffer` is another object, made in
+    the restored context at the start of the next frame; while the context is lost nothing is
+    handed to the device. The specification does not say what becomes of a layer when its context
+    is lost: only that the context is then no longer XR compatible, and that no layer can be made
+    on a lost context.
+  - `ignoreDepthValues` is always `true`: the emulated compositor takes the colour only.
+- **A WebGL 1 context keeps the canvas as the framebuffer** of an immersive session:
+  `framebuffer` is `null`; `antialias` reports the antialiasing of the context, not what was asked
+  of the layer; the `depth`, `stencil` and `alpha` members of `XRWebGLLayerInit` have no effect;
+  and a page that draws to the default framebuffer is drawing its frame. A context created with
+  `alpha: false` leaves nothing see-through, so in a session whose blend mode is `'alpha-blend'`
+  the page's picture covers the room, where a browser's layer has an alpha channel of its own; the
+  layer writes a warning to the console when it is made on such a context. The canvas is cleared
+  before each frame as an opaque framebuffer is, with one gap: if the page has set the draw buffer
+  of the canvas to `NONE` (the `WEBGL_draw_buffers` extension), its colour is not cleared.
+- **Not all of the page's WebGL state is set aside** for the layer's copy of a frame into the
+  canvas. State that belongs to WebGL extensions is not handled: clip distances
+  (`WEBGL_clip_cull_distance`) and the polygon mode (`WEBGL_polygon_mode`) stay in force for the
+  copy, and with `OES_draw_buffers_indexed`, blending and colour masks that differ from one draw
+  buffer to the next are afterwards those of the first for all of them. Also: a transform
+  feedback that is active and not paused when the page's callbacks return keeps the layer from
+  using its program, so that frame is not handed to the device and an `INVALID_OPERATION` is left
+  for the page's `getError()`; and a query that is still running then counts the layer's draw as
+  well. All of this paragraph follows from the WebGL 2 specification and the extensions' texts;
+  none of it was tried.
+- **A canvas that the page has told to draw nowhere or to be read from nowhere.** A page can call
+  `drawBuffers([NONE])` or `readBuffer(NONE)` while no framebuffer is bound. Three things were
+  measured in Chrome 159 for an antialiased canvas of a WebGL 2 context in that state, with a
+  graphics card and with `--disable-gpu`:
+  1. resized while its draw buffer is `NONE`, the canvas can never be drawn to again;
+  2. the same happens when, right after the browser has shown the canvas, the first draw,
+     `clearBuffer` call or `readPixels` goes to a framebuffer object while the canvas's draw
+     buffer is `NONE`;
+  3. while its read buffer is `NONE`, the browser cannot copy the canvas for `drawImage` or
+     `texImage2D`: the copy is empty, and an `INVALID_OPERATION` is left in the page's context.
+
+  The layer keeps its own work clear of all three: the canvas's draw buffer is `BACK` whenever the
+  layer resizes the canvas or draws anything, and its read buffer is `BACK` from the copy of a
+  frame until `submit()` has returned; then both are what the page made them. It cannot keep the
+  page clear of them: a page that resizes its own canvas in that state meets 1, and one that
+  draws to a framebuffer object outside the session's frames, as the first thing after the
+  browser has shown the canvas, meets 2; and Chrome
+  raises an `INVALID_OPERATION` of its own for a canvas whose read buffer is `NONE` when the
+  canvas changes size (as at the start and the end of a session) and, with `--disable-gpu` and a
+  canvas that is not antialiased, each time it shows the canvas after the page drew.
+
 - **Depth textures are ordinary textures** of the page's context, filled from script once per
   frame, and `XRWebGLDepthInformation` has the extra members `isValid`, `depthNear` and
   `depthFar`. With a runtime that declares the `'depth-buffer'` texture encoding, the texture is
@@ -626,18 +745,20 @@ The automated tests cover the layer itself. As a manual check, three.js r188 (`W
 has been run unmodified against the layer in Chrome, with a minimal runtime that delivers frames
 from `requestAnimationFrame`: entering and leaving VR and AR, stereo rendering into the canvas,
 controller and select events, hand joints, hit test results, a session ended by the device, and
-restoring the page afterwards.
+restoring the page afterwards. That check was made while the canvas was the framebuffer of every
+layer; with the layer's own framebuffer, three.js r188 was run again through the example in
+`site/examples/three/` on the simulated headset, as described below.
 
 A-Frame, Babylon.js and PlayCanvas are checked by tests, with the simulated headset as the device:
 a page written with each, as its documentation describes, is opened in headless Chrome and driven
 with the command-line tool's commands. The pages, the tests and what they found are in
 [`compat/`](../compat/README.md).
 
-| Library           | Checked                                                                                                                                                                                                                                                                                                                                                                                                 | Not checked, or not working                                                                                                                                                                                                                                                                                                 |
-| ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| A-Frame 1.8.0     | VR and AR sessions from its own buttons, on `local-floor`; the scene in both eyes; a click through `cursor="rayOrigin: xrselect"`; `ar-hit-test` placing a thing on the floor; `hide-on-enter-ar`.                                                                                                                                                                                                      | `laser-controls` do not take up a controller that has only generic profiles, as the simulated ones do ([why](../compat/README.md#what-does-not-work)). Hand tracking, anchors, DOM overlay and layers: not checked.                                                                                                         |
-| Babylon.js 9.40.0 | VR and AR sessions from the button of `createDefaultXRExperienceAsync()`, on `local-floor`; the scene in both eyes; controllers with trigger, squeeze and thumbstick, held where the hands are; pointer selection; teleportation (an offset reference space); `WebXRHitTest`; `WebXRDepthSensing` in script, and as a texture that hides what is behind the room; the end of the session by the device. | Hand tracking (the feature does not attach: the device grants no `hand-tracking`), near interaction, anchors, plane detection, DOM overlay, layers, WebGPU: not checked.                                                                                                                                                    |
-| PlayCanvas 2.25.0 | VR and AR sessions from `camera.camera.startXr()`, on `local-floor`, with a WebGL 2 device; the scene in both eyes; the input sources of `app.xr.input` with their grip, ray, select and squeeze events and gamepad; picking along an input source's ray; `app.xr.hitTest`; depth sensing in script (`getDepth()`), and as a texture read by the shader of PlayCanvas's manual; the end of the session. | In AR, a canvas without an alpha channel (`new pc.Application(canvas)`) hides the room ([why](../compat/README.md#what-does-not-work)). Hands, anchors, plane and mesh detection, light estimation, image tracking, DOM overlay, camera access, a WebGPU device, and the XR scripts that ship with the engine: not checked. |
+| Library           | Checked                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             | Not checked, or not working                                                                                                                                                                                         |
+| ----------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| A-Frame 1.8.0     | VR and AR sessions from its own buttons, on `local-floor`; the scene in both eyes; a click through `cursor="rayOrigin: xrselect"`; `ar-hit-test` placing a thing on the floor; `hide-on-enter-ar`.                                                                                                                                                                                                                                                                                                                                  | `laser-controls` do not take up a controller that has only generic profiles, as the simulated ones do ([why](../compat/README.md#what-does-not-work)). Hand tracking, anchors, DOM overlay and layers: not checked. |
+| Babylon.js 9.40.0 | VR and AR sessions from the button of `createDefaultXRExperienceAsync()`, on `local-floor`; the scene in both eyes; controllers with trigger, squeeze and thumbstick, held where the hands are; pointer selection; teleportation (an offset reference space); `WebXRHitTest`; `WebXRDepthSensing` in script, and as a texture that hides what is behind the room; the end of the session by the device.                                                                                                                             | Hand tracking (the feature does not attach: the device grants no `hand-tracking`), near interaction, anchors, plane detection, DOM overlay, layers, WebGPU: not checked.                                            |
+| PlayCanvas 2.25.0 | VR and AR sessions from `camera.camera.startXr()`, on `local-floor`, with a WebGL 2 device; the scene in both eyes; the input sources of `app.xr.input` with their grip, ray, select and squeeze events and gamepad; picking along an input source's ray; `app.xr.hitTest`; depth sensing in script (`getDepth()`), and as a texture read by the shader of PlayCanvas's manual; an AR session on a canvas without an alpha channel (`new pc.Application(canvas)`), with the room seen around what is drawn; the end of the session. | Hands, anchors, plane and mesh detection, light estimation, image tracking, DOM overlay, camera access, a WebGPU device, and the XR scripts that ship with the engine: not checked.                                 |
 
 The three pages were run with the headset's default input, two controllers, which grants no
 `hand-tracking`. None of them has been run with hands or with the eyes and a pinch
@@ -660,7 +781,55 @@ a minimal runtime that hands over fixed depth images:
   computed from the views' projection matrices; and the WebGL state listed above was the same
   before and after `getDepthInformation()`, starting from a state chosen to be awkward.
 - The clear before each frame was seen to reset colour, depth and stencil of the canvas and to
-  leave the page's state as it was, in WebGL 1 and 2.
+  leave the page's state as it was, in WebGL 1 and 2, while the canvas was the framebuffer in
+  both.
+
+The framebuffer of a layer was checked in headless Chrome 159 with the simulated headset as the
+device, with a graphics card (ANGLE on Metal) and with `--disable-gpu`, by the end-to-end tests
+(`cli/end-to-end.browser.ts`). They open a page that draws a test card with plain WebGL
+([`cli/testing/layer.html`](../cli/testing/layer.html)) into canvases and layers of every kind,
+and read the frame the headset was handed and the picture its wearer sees:
+
+- Each eye has its half of the framebuffer, the right way up, and the frame is see-through where
+  the page left it clear; a colour drawn half see-through arrives half see-through.
+- In AR on a canvas created with `alpha: false`, the room is seen around what the page draws: 22%
+  of the wearer's picture is black (the edge of the lenses), the same as on a canvas with alpha;
+  the same card on a layer made with `alpha: false` leaves 81% black.
+- A page that draws its frame to the canvas and not to `layer.framebuffer` shows nothing of it,
+  in the frame and to the wearer.
+- A layer made with `alpha: false`, and any layer of a session that hides the room, is opaque.
+- `framebufferScaleFactor` 0.5 and 2 give a framebuffer of half and twice the recommended size,
+  with the same picture.
+- With `antialias` (the default), on a canvas that is not antialiased, the slanted edges of a
+  triangle are smoothed in the framebuffer itself, read back by the page; with
+  `antialias: false`, on a canvas that is antialiased, no pixel of them is.
+- A depth buffer and a stencil buffer are there exactly when the layer was made with them,
+  whatever the canvas has: the card's depth and stencil tests show it.
+- Canvases created with and without `alpha`, `premultipliedAlpha` and `antialias` hand over the
+  same frame, within 2 of 255 levels; each gets its size back when the session ends.
+- The WebGL state of the page is the same before and after the layer is made, a frame is drawn
+  and the session ends: about 70 parameters, capabilities and bindings and the textures of eight
+  units, starting from values chosen to be awkward (draw and read buffers of the canvas and of
+  the layer's framebuffer at `NONE`, objects of the page bound everywhere, every test and mask
+  on), in five combinations of canvas and layer.
+- Between frames the framebuffer is not complete and a draw into it raises
+  `INVALID_FRAMEBUFFER_OPERATION`; after a lost context is restored, the layer has a new
+  framebuffer and frames arrive again.
+- On a WebGL 1 context the canvas is the framebuffer, as before.
+
+The three.js example in `site/examples/three/` (r188, a renderer made with `antialias: true` and
+`alpha: true`) was run by a script on the build before the layer had its own framebuffer and on
+the build with it, at the same simulated times: the wearer's picture and the app's frame at four
+directions of the head, and once more with depth sensing paused, were the same pixel for pixel
+with a graphics card, and within 3 of 255 levels with `--disable-gpu`. In both, blocks behind the
+room's furniture are hidden, and more of them is seen with depth sensing paused. The example kept
+the display's 90 frames a second in real time on a machine with a graphics card, with 2.8 to
+3.2 ms of the main thread taken in each of the browser's frames, where the build before took 3.1
+to 3.5 ms (framebuffer of 2560 × 1280 pixels, antialiased, every picture kept). Drawn in software
+(`--disable-gpu`), where a frame cannot be drawn in real time at that size, the copy into the
+canvas shows: run as fast as it would go, a frame took 54 to 75 ms, where the build before took 41
+to 50 ms. A runtime that does not look at every frame spares the copy with `keepsPicture()`, as
+the command-line tool does for the frames no command reads.
 
 With the simulated headset as the device, in Chrome with a graphics card and without one: the
 three.js example in `site/examples/three/` hides its blocks where the room's table, sofa and desk
@@ -688,9 +857,11 @@ npx vitest run src/webxr
 The tests run in Node against `FakeRuntime` ([`src/webxr/testing/fake-runtime.ts`](../src/webxr/testing/fake-runtime.ts)),
 a scripted device, and a stand-in for a WebGL context
 ([`src/webxr/testing/fake-gl.ts`](../src/webxr/testing/fake-gl.ts)) that keeps the textures it
-is given and the state the layer must put back. They cover feature negotiation and its
-rejections, reference space mathematics (view and projection matrices against hand-computed
-values), the frame lifecycle, input events and their order, hand joints, hit tests and rays, layer
-sizing and restoring, the clear before each frame, inline sessions, installing and uninstalling,
-and depth sensing: the choice of a configuration, depth values and errors in script, reprojection,
+is given, the framebuffers that are made in it and the state the layer must put back. They cover
+feature negotiation and its rejections, reference space mathematics (view and projection matrices
+against hand-computed values), the frame lifecycle, input events and their order, hand joints, hit
+tests and rays, layer sizing and restoring, the framebuffer of a layer (its buffers, the clear
+before each frame, the copy into the canvas in each of its three forms, the page's WebGL state
+around all of it, a lost context), inline sessions, installing and uninstalling, and depth
+sensing: the choice of a configuration, depth values and errors in script, reprojection,
 the textures of every format, and the WebGL state around them.

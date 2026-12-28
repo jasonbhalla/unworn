@@ -3,8 +3,9 @@ import { XRLayer, XRWebGLLayer, markXRCompatible } from './layer.js';
 import { XRViewport } from './pose.js';
 import type { XRView } from './pose.js';
 import { createXRSystem } from './system.js';
-import { GL, clearState, createFakeTextureGL } from './testing/fake-gl.js';
-import type { FakeTextureGL } from './testing/fake-gl.js';
+import { GL, clearState, createFakeTextureGL, drawState } from './testing/fake-gl.js';
+import type { FakeFramebuffer, FakeRenderbuffer, FakeTextureGL } from './testing/fake-gl.js';
+import type { RuntimeSubmission, XRImmersiveSessionMode } from './runtime.js';
 import { FakeRuntime, createFakeGL } from './testing/fake-runtime.js';
 import { inFrame, startSession } from './testing/harness.js';
 
@@ -53,7 +54,7 @@ describe('XRWebGLLayer', () => {
     expect(layer).toBeInstanceOf(EventTarget);
   });
 
-  it('draws into the canvas: its framebuffer is null', async () => {
+  it('draws into the canvas of a context that is not WebGL 2: its framebuffer is null', async () => {
     const { layer } = await withLayer();
     expect(layer.framebuffer).toBeNull();
     expect(layer.ignoreDepthValues).toBe(true);
@@ -63,7 +64,7 @@ describe('XRWebGLLayer', () => {
     expect(layer.fixedFoveation).toBeNull();
   });
 
-  it('reports antialiasing as the context really has it', async () => {
+  it('reports antialiasing as the context really has it, where the canvas is the framebuffer', async () => {
     const runtime = new FakeRuntime();
     const xr = createXRSystem(runtime);
     const session = await xr.requestSession('immersive-vr');
@@ -108,6 +109,16 @@ describe('XRWebGLLayer', () => {
       new XRWebGLLayer(ar, opaque, { alpha: true });
       expect(warnings).toHaveLength(1);
 
+      // A WebGL 2 context gives the layer a framebuffer with alpha of its own: nothing is hidden.
+      const webgl2 = createFakeTextureGL(2);
+      webgl2.attributes = { alpha: false };
+      new XRWebGLLayer(ar, webgl2);
+      expect(warnings).toHaveLength(1);
+      const webgl1 = createFakeTextureGL(1);
+      webgl1.attributes = { alpha: false };
+      new XRWebGLLayer(ar, webgl1);
+      expect(warnings).toHaveLength(2);
+
       // A display that adds light shows black as nothing, with or without alpha.
       await ar.end();
       runtime.blendModes['immersive-ar'] = 'additive';
@@ -115,7 +126,7 @@ describe('XRWebGLLayer', () => {
       const other = createFakeGL();
       other.attributes = { alpha: false };
       new XRWebGLLayer(glasses, other);
-      expect(warnings).toHaveLength(1);
+      expect(warnings).toHaveLength(2);
     } finally {
       warn.mockRestore();
     }
@@ -399,37 +410,565 @@ describe('the canvas after the session', () => {
   });
 });
 
-describe('the framebuffer of an immersive session', () => {
+/** Leave a context the way a renderer might at the end of a frame. */
+function disturb(gl: FakeTextureGL): void {
+  gl.bindFramebuffer(GL.FRAMEBUFFER, { page: 'render target' });
+  gl.enable(GL.SCISSOR_TEST);
+  gl.colorMask(false, true, false, true);
+  gl.depthMask(false);
+  gl.stencilMaskSeparate(GL.FRONT, 0x0f);
+  gl.stencilMaskSeparate(GL.BACK, 0);
+  gl.clearColor(0.25, 0.5, 0.75, 1);
+  gl.clearDepth(0.5);
+  gl.clearStencil(7);
+  if (gl.version === 2) {
+    gl.bindFramebuffer(GL.READ_FRAMEBUFFER, { page: 'read target' });
+    gl.enable(GL.RASTERIZER_DISCARD);
+  }
+}
+
+describe('the framebuffer of an immersive session on a WebGL 2 context', () => {
+  type Init = ConstructorParameters<typeof XRWebGLLayer>[2];
+
+  /** An immersive session whose layer is on a fake WebGL 2 context, ready to draw. */
+  async function withFramebuffer(
+    options: {
+      mode?: XRImmersiveSessionMode;
+      init?: Init;
+      attributes?: FakeTextureGL['attributes'] & { premultipliedAlpha?: boolean };
+      prepare?: (gl: FakeTextureGL, runtime: FakeRuntime) => void;
+    } = {},
+  ) {
+    const runtime = new FakeRuntime();
+    const xr = createXRSystem(runtime);
+    const session = await xr.requestSession(options.mode ?? 'immersive-ar');
+    const gl = createFakeTextureGL(2);
+    if (options.attributes) gl.attributes = options.attributes;
+    options.prepare?.(gl, runtime);
+    const layer = new XRWebGLLayer(session, gl, options.init);
+    session.updateRenderState({ baseLayer: layer });
+    runtime.frame();
+    const framebuffer = () => layer.framebuffer as unknown as FakeFramebuffer;
+    /** Deliver a frame in which the page draws `what` into the layer's framebuffer. */
+    const draw = (what: unknown) =>
+      inFrame(runtime, session, () => {
+        gl.bindFramebuffer(GL.FRAMEBUFFER, layer.framebuffer);
+        gl.paint(what);
+        gl.bindFramebuffer(GL.FRAMEBUFFER, null);
+      });
+    return { runtime, xr, session, gl, layer, framebuffer, draw };
+  }
+
+  /** What a copy of the canvas gives while the device is handed each frame, frame after frame. */
+  function watchHandOver(runtime: FakeRuntime, gl: FakeTextureGL) {
+    const handed: { picture: unknown; submission: RuntimeSubmission }[] = [];
+    const submit = runtime.submit.bind(runtime);
+    runtime.submit = (frame, submission) => {
+      handed.push({ picture: gl.canvasPicture(), submission });
+      submit(frame, submission);
+    };
+    return handed;
+  }
+
+  /** The storage of what is attached to a framebuffer at `point`, in a few words. */
+  function attached(framebuffer: FakeFramebuffer, point: number): unknown {
+    const buffer = framebuffer.attachments.get(point);
+    if (buffer === undefined) return null;
+    const format = 'samples' in buffer ? buffer.format : buffer.internalFormat;
+    const samples = 'samples' in buffer ? buffer.samples : 0;
+    return { format, samples, size: [buffer.width, buffer.height] };
+  }
+
+  it('is a framebuffer of its own, of the recommended size, whatever the canvas has', async () => {
+    const { runtime, session, gl, layer, framebuffer } = await withFramebuffer({
+      attributes: { antialias: false, alpha: false },
+    });
+    expect(gl.framebuffers).toContain(layer.framebuffer);
+    expect([layer.framebufferWidth, layer.framebufferHeight]).toEqual([2000, 1000]);
+    expect(layer.antialias).toBe(true);
+    expect(layer.ignoreDepthValues).toBe(true);
+    const size = [2000, 1000];
+    inFrame(runtime, session, () => {
+      // The defaults of a layer: alpha, depth, antialiasing, no stencil.
+      expect(attached(framebuffer(), GL.COLOR_ATTACHMENT0)).toEqual({
+        format: GL.RGBA8,
+        samples: 4,
+        size,
+      });
+      expect(attached(framebuffer(), GL.DEPTH_ATTACHMENT)).toEqual({
+        format: GL.DEPTH_COMPONENT24,
+        samples: 4,
+        size,
+      });
+      expect(attached(framebuffer(), GL.STENCIL_ATTACHMENT)).toBeNull();
+    });
+    expect(gl.errors).toEqual([]);
+  });
+
+  it('has the alpha, depth, stencil and antialiasing the layer was made with', async () => {
+    const size = [2000, 1000];
+    const cases: { init: Init; color: unknown; depth: unknown; stencil: unknown }[] = [
+      {
+        init: { antialias: false, alpha: false, stencil: true },
+        color: { format: GL.RGB8, samples: 0, size },
+        depth: { format: GL.DEPTH24_STENCIL8, samples: 0, size },
+        stencil: { format: GL.DEPTH24_STENCIL8, samples: 0, size },
+      },
+      {
+        init: { depth: false, stencil: true },
+        color: { format: GL.RGBA8, samples: 4, size },
+        depth: null,
+        stencil: { format: GL.STENCIL_INDEX8, samples: 4, size },
+      },
+      {
+        init: { depth: false },
+        color: { format: GL.RGBA8, samples: 4, size },
+        depth: null,
+        stencil: null,
+      },
+    ];
+    for (const { init, color, depth, stencil } of cases) {
+      const { runtime, session, gl, layer, framebuffer } = await withFramebuffer({ init });
+      expect(layer.antialias).toBe(init?.antialias !== false);
+      inFrame(runtime, session, () => {
+        expect(attached(framebuffer(), GL.COLOR_ATTACHMENT0)).toEqual(color);
+        expect(attached(framebuffer(), GL.DEPTH_ATTACHMENT)).toEqual(depth);
+        expect(attached(framebuffer(), GL.STENCIL_ATTACHMENT)).toEqual(stencil);
+        expect(gl.checkFramebufferStatus(GL.FRAMEBUFFER)).toBe(GL.FRAMEBUFFER_COMPLETE);
+      });
+      expect(gl.errors).toEqual([]);
+    }
+  });
+
+  it('says it is not antialiased when the context cannot give multisampled buffers', async () => {
+    const { layer } = await withFramebuffer({ prepare: (gl) => (gl.limits.samples = 1) });
+    expect(layer.antialias).toBe(false);
+  });
+
+  it('follows framebufferScaleFactor and the size the device recommends', async () => {
+    const { runtime, session, gl, layer, framebuffer } = await withFramebuffer({
+      init: { framebufferScaleFactor: 0.5 },
+    });
+    expect([layer.framebufferWidth, layer.framebufferHeight]).toEqual([1000, 500]);
+    expect(gl.canvas).toEqual({ width: 1000, height: 500 });
+    runtime.size = { width: 1600, height: 900 };
+    inFrame(runtime, session, () => {
+      expect([layer.framebufferWidth, layer.framebufferHeight]).toEqual([800, 450]);
+      expect(attached(framebuffer(), GL.COLOR_ATTACHMENT0)).toMatchObject({ size: [800, 450] });
+      expect(attached(framebuffer(), GL.DEPTH_ATTACHMENT)).toMatchObject({ size: [800, 450] });
+      expect(gl.checkFramebufferStatus(GL.FRAMEBUFFER)).toBe(GL.FRAMEBUFFER_COMPLETE);
+    });
+    expect(gl.canvas).toEqual({ width: 800, height: 450 });
+    expect(gl.errors).toEqual([]);
+  });
+
+  it('is no larger than the context can make a buffer', async () => {
+    const { gl, layer } = await withFramebuffer({ prepare: (gl) => (gl.limits.size = 1024) });
+    expect([layer.framebufferWidth, layer.framebufferHeight]).toEqual([1024, 1000]);
+    expect(gl.errors).toEqual([]);
+  });
+
+  it('fails with OperationError when the context cannot make the framebuffer', async () => {
+    const runtime = new FakeRuntime();
+    const session = await createXRSystem(runtime).requestSession('immersive-vr');
+    const gl = createFakeTextureGL(2);
+    gl.outOfMemory = true;
+    expect(errorName(() => new XRWebGLLayer(session, gl))).toBe('OperationError');
+  });
+
+  it('can be drawn to only while the callbacks of a frame run', async () => {
+    const { runtime, session, gl, layer } = await withFramebuffer();
+    const status = () => {
+      gl.bindFramebuffer(GL.FRAMEBUFFER, layer.framebuffer);
+      const answer = gl.checkFramebufferStatus(GL.FRAMEBUFFER);
+      gl.bindFramebuffer(GL.FRAMEBUFFER, null);
+      return answer;
+    };
+    expect(status()).toBe(GL.FRAMEBUFFER_INCOMPLETE_MISSING_ATTACHMENT);
+    expect(inFrame(runtime, session, status)).toBe(GL.FRAMEBUFFER_COMPLETE);
+    expect(status()).toBe(GL.FRAMEBUFFER_INCOMPLETE_MISSING_ATTACHMENT);
+    expect(gl.errors).toEqual([]);
+    // What a page draws into it between frames goes nowhere, and WebGL says so.
+    gl.bindFramebuffer(GL.FRAMEBUFFER, layer.framebuffer);
+    gl.paint('drawn between frames');
+    gl.bindFramebuffer(GL.FRAMEBUFFER, null);
+    expect(gl.errors).toEqual([
+      'INVALID_FRAMEBUFFER_OPERATION: a draw with a framebuffer that is not complete',
+    ]);
+  });
+
+  it('starts every frame cleared: colour to transparent black, depth to 1, stencil to 0', async () => {
+    const { runtime, session, gl, framebuffer, draw } = await withFramebuffer({
+      init: { stencil: true },
+    });
+    const contents = () => {
+      const color = framebuffer().attachments.get(GL.COLOR_ATTACHMENT0) as FakeRenderbuffer;
+      const depth = framebuffer().attachments.get(GL.DEPTH_ATTACHMENT) as FakeRenderbuffer;
+      return { color: color.content, depth: depth.depth, stencil: depth.stencil };
+    };
+    const CLEARED = { color: 'transparent black', depth: 1, stencil: 0 };
+    expect(inFrame(runtime, session, contents)).toEqual(CLEARED);
+    draw('the first frame');
+    expect(inFrame(runtime, session, contents)).toEqual(CLEARED);
+    // Also when the page left state behind that limits a clear.
+    inFrame(runtime, session, () => {
+      gl.bindFramebuffer(GL.FRAMEBUFFER, framebuffer());
+      gl.paint('the third frame');
+      disturb(gl);
+    });
+    const before = clearState(gl);
+    expect(inFrame(runtime, session, contents)).toEqual(CLEARED);
+    expect(clearState(gl)).toEqual(before);
+    expect(gl.errors).toEqual([]);
+  });
+
+  it('hands the device each frame in the canvas, with its alpha', async () => {
+    const { runtime, gl, draw } = await withFramebuffer();
+    const handed = watchHandOver(runtime, gl);
+    draw('a frame');
+    expect(handed).toHaveLength(1);
+    const { picture, submission } = handed[0];
+    // One draw over the whole canvas, each pixel taking its own texel of the frame.
+    expect(picture).toEqual({
+      viewport: [0, 0, 2000, 1000],
+      uniforms: { uFrame: 0, uAlpha: 0, uRows: 1000 },
+      textures: { uFrame: 'a frame' },
+    });
+    expect(submission).toMatchObject({
+      canvas: gl.canvas,
+      canvasWidth: 2000,
+      canvasHeight: 1000,
+      alphaRegion: null,
+      framebufferWidth: 2000,
+      framebufferHeight: 1000,
+    });
+    expect(gl.canvas).toEqual({ width: 2000, height: 1000 });
+    // An antialiased frame is brought down to one sample a pixel first, in full.
+    expect(gl.blits.map((blit) => [blit.source, blit.destination])).toEqual([
+      [
+        [0, 0, 2000, 1000],
+        [0, 0, 2000, 1000],
+      ],
+    ]);
+    draw('the next frame');
+    expect(handed[1].picture).toMatchObject({ textures: { uFrame: 'the next frame' } });
+    expect(gl.errors).toEqual([]);
+  });
+
+  it('writes the alpha above the colour where the canvas cannot hold it', async () => {
+    for (const attributes of [{ alpha: false }, { premultipliedAlpha: false }]) {
+      const { runtime, gl, layer, draw } = await withFramebuffer({ attributes });
+      const handed = watchHandOver(runtime, gl);
+      // The canvas is twice as high as the frame; the frame is not.
+      expect(gl.canvas).toEqual({ width: 2000, height: 2000 });
+      expect([layer.framebufferWidth, layer.framebufferHeight]).toEqual([2000, 1000]);
+      draw('a frame');
+      expect(handed[0].picture).toEqual({
+        viewport: [0, 0, 2000, 2000],
+        uniforms: { uFrame: 0, uAlpha: 2, uRows: 1000 },
+        textures: { uFrame: 'a frame' },
+      });
+      expect(handed[0].submission).toMatchObject({
+        canvasWidth: 2000,
+        canvasHeight: 2000,
+        alphaRegion: { x: 0, y: 1000, width: 2000, height: 1000 },
+        framebufferWidth: 2000,
+        framebufferHeight: 1000,
+        viewports: [
+          { x: 0, y: 0, width: 1000, height: 1000 },
+          { x: 1000, y: 0, width: 1000, height: 1000 },
+        ],
+      });
+      expect(gl.errors).toEqual([]);
+    }
+  });
+
+  it('writes the canvas opaque where the device uses no alpha', async () => {
+    const cases = [
+      // A session that hides the room.
+      { mode: 'immersive-vr' as const, attributes: { alpha: false } },
+      { mode: 'immersive-vr' as const },
+      // A layer made without alpha.
+      { mode: 'immersive-ar' as const, init: { alpha: false } },
+      { mode: 'immersive-ar' as const, init: { alpha: false }, attributes: { alpha: false } },
+    ];
+    for (const options of cases) {
+      const { runtime, gl, draw } = await withFramebuffer(options);
+      const handed = watchHandOver(runtime, gl);
+      expect(gl.canvas).toEqual({ width: 2000, height: 1000 });
+      draw('a frame');
+      expect(handed[0].picture).toMatchObject({
+        viewport: [0, 0, 2000, 1000],
+        uniforms: { uAlpha: 1 },
+        textures: { uFrame: 'a frame' },
+      });
+      expect(handed[0].submission.alphaRegion).toBeNull();
+      expect(gl.errors).toEqual([]);
+    }
+  });
+
+  it('shows the device nothing of what a page draws to the canvas', async () => {
+    const { runtime, session, gl } = await withFramebuffer();
+    const handed = watchHandOver(runtime, gl);
+    inFrame(runtime, session, () => {
+      gl.bindFramebuffer(GL.FRAMEBUFFER, null);
+      gl.paint('drawn to the canvas');
+    });
+    // The frame is what is in the layer's framebuffer: nothing.
+    expect(handed[0].picture).toMatchObject({ textures: { uFrame: 'transparent black' } });
+    expect(gl.errors).toEqual([]);
+  });
+
+  it('leaves the WebGL state of the page as it found it, whatever that is', async () => {
+    const { runtime, session, gl, layer } = await withFramebuffer({ init: { stencil: true } });
+    const handed = watchHandOver(runtime, gl);
+    const mine = gl.createTexture();
+    const spare = gl.createRenderbuffer();
+    const program = gl.createProgram()!;
+    for (const type of [GL.VERTEX_SHADER, GL.FRAGMENT_SHADER]) {
+      const shader = gl.createShader(type)!;
+      gl.shaderSource(shader, 'void main() {}');
+      gl.compileShader(shader);
+      gl.attachShader(program, shader);
+    }
+    gl.linkProgram(program);
+    const vertexArray = gl.createVertexArray();
+    /** What a renderer with unusual habits leaves behind when its frame is drawn. */
+    const leave = (): void => {
+      // The layer's framebuffer draws and reads nowhere, and so does the canvas.
+      gl.bindFramebuffer(GL.FRAMEBUFFER, layer.framebuffer);
+      gl.drawBuffers([GL.NONE]);
+      gl.readBuffer(GL.NONE);
+      gl.bindFramebuffer(GL.FRAMEBUFFER, null);
+      gl.drawBuffers([GL.NONE]);
+      gl.readBuffer(GL.NONE);
+      disturb(gl);
+      for (const capability of [
+        GL.BLEND,
+        GL.DEPTH_TEST,
+        GL.STENCIL_TEST,
+        GL.CULL_FACE,
+        GL.SAMPLE_COVERAGE,
+        GL.SAMPLE_ALPHA_TO_COVERAGE,
+      ]) {
+        gl.enable(capability);
+      }
+      gl.disable(GL.DITHER);
+      gl.viewport(7, 9, 31, 17);
+      gl.useProgram(program);
+      gl.bindVertexArray(vertexArray);
+      gl.bindRenderbuffer(GL.RENDERBUFFER, spare);
+      gl.activeTexture(GL.TEXTURE0 + 5);
+      gl.bindTexture(GL.TEXTURE_2D, mine);
+      gl.bindSampler(5, { page: 'sampler' });
+      gl.pixelStorei(GL.UNPACK_ALIGNMENT, 1);
+      gl.pixelStorei(GL.UNPACK_FLIP_Y_WEBGL, true);
+      gl.pixelStorei(GL.UNPACK_ROW_LENGTH, 3);
+      gl.bindBuffer(GL.PIXEL_UNPACK_BUFFER, { page: 'unpack buffer' });
+    };
+    const before = inFrame(runtime, session, () => {
+      gl.bindFramebuffer(GL.FRAMEBUFFER, layer.framebuffer);
+      gl.paint('the first frame');
+      leave();
+      return drawState(gl);
+    });
+    expect(drawState(gl)).toEqual(before);
+    // The browser shows the canvas between two frames.
+    gl.show();
+    inFrame(runtime, session, () => {
+      // The page finds its own state inside the callback, too, and a framebuffer that was cleared
+      // although it was left drawing nowhere.
+      expect(drawState(gl)).toEqual(before);
+      const color = (layer.framebuffer as unknown as FakeFramebuffer).attachments.get(
+        GL.COLOR_ATTACHMENT0,
+      ) as FakeRenderbuffer;
+      expect(color.content).toBe('transparent black');
+      gl.bindFramebuffer(GL.DRAW_FRAMEBUFFER, layer.framebuffer);
+      gl.drawBuffers([GL.COLOR_ATTACHMENT0]);
+      gl.disable(GL.RASTERIZER_DISCARD);
+      gl.paint('the second frame');
+      leave();
+      expect(drawState(gl)).toEqual(before);
+    });
+    expect(drawState(gl)).toEqual(before);
+    // The frames arrived all the same, and the canvas could be copied when they were handed over.
+    expect(handed.map((entry) => entry.picture)).toMatchObject([
+      { textures: { uFrame: 'the first frame' } },
+      { textures: { uFrame: 'the second frame' } },
+    ]);
+    // Changing the size of the framebuffer and ending the session leave the state alone as well.
+    runtime.size = { width: 1600, height: 900 };
+    runtime.frame();
+    expect(gl.canvas).toEqual({ width: 1600, height: 900 });
+    expect(drawState(gl)).toEqual(before);
+    await session.end();
+    expect(gl.canvas).toEqual({ width: 300, height: 150 });
+    expect(drawState(gl)).toEqual(before);
+    expect(gl.errors).toEqual([]);
+  });
+
+  it('is not copied for a frame whose picture the device does not keep', async () => {
+    const { runtime, session, gl, framebuffer, draw } = await withFramebuffer();
+    const kept: boolean[] = [false, true];
+    (runtime as { keepsPicture?: () => boolean }).keepsPicture = () => kept.shift()!;
+    draw('not looked at');
+    expect(gl.draws).toEqual([]);
+    expect(gl.blits).toEqual([]);
+    // The device is told of the frame all the same, and the next frame starts cleared.
+    expect(runtime.submissions).toHaveLength(1);
+    inFrame(runtime, session, () => {
+      const color = framebuffer().attachments.get(GL.COLOR_ATTACHMENT0) as FakeRenderbuffer;
+      expect(color.content).toBe('transparent black');
+      gl.bindFramebuffer(GL.FRAMEBUFFER, framebuffer());
+      gl.paint('looked at');
+      gl.bindFramebuffer(GL.FRAMEBUFFER, null);
+    });
+    expect(gl.draws).toHaveLength(1);
+    expect(gl.canvasBuffer.content).toMatchObject({ textures: { uFrame: 'looked at' } });
+    expect(gl.errors).toEqual([]);
+  });
+
+  it('is left alone when no callback will run', async () => {
+    const { runtime, session, gl, layer } = await withFramebuffer();
+    const calls = gl.calls.length;
+    runtime.frame();
+    runtime.hooks!.onVisibility('hidden');
+    session.requestAnimationFrame(() => {});
+    runtime.frame();
+    expect(gl.calls.length).toBe(calls);
+    expect(runtime.submissions).toEqual([]);
+    gl.bindFramebuffer(GL.FRAMEBUFFER, layer.framebuffer);
+    expect(gl.checkFramebufferStatus(GL.FRAMEBUFFER)).not.toBe(GL.FRAMEBUFFER_COMPLETE);
+    gl.bindFramebuffer(GL.FRAMEBUFFER, null);
+    runtime.hooks!.onVisibility('visible');
+    runtime.frame();
+    expect(runtime.submissions).toHaveLength(1);
+    expect(gl.errors).toEqual([]);
+  });
+
+  it('stays quiet while the context is lost, and is made again when the context is back', async () => {
+    const { runtime, session, gl, layer, draw } = await withFramebuffer();
+    const handed = watchHandOver(runtime, gl);
+    draw('before');
+    const old = layer.framebuffer;
+    gl.lose();
+    let ran = 0;
+    inFrame(runtime, session, () => ran++);
+    inFrame(runtime, session, () => ran++);
+    expect(ran).toBe(2);
+    // Nothing to hand over, and nothing asked of the context.
+    expect(handed).toHaveLength(1);
+    expect(layer.framebuffer).toBe(old);
+    expect([layer.framebufferWidth, layer.framebufferHeight]).toEqual([2000, 1000]);
+
+    gl.restore();
+    inFrame(runtime, session, () => {
+      // Every object of the old context is dead: the layer has a new framebuffer.
+      expect(layer.framebuffer).not.toBe(old);
+      expect(gl.framebuffers).toContain(layer.framebuffer);
+      gl.bindFramebuffer(GL.FRAMEBUFFER, layer.framebuffer);
+      expect(gl.checkFramebufferStatus(GL.FRAMEBUFFER)).toBe(GL.FRAMEBUFFER_COMPLETE);
+      gl.paint('after');
+      gl.bindFramebuffer(GL.FRAMEBUFFER, null);
+    });
+    expect(handed).toHaveLength(2);
+    expect(handed[1].picture).toMatchObject({ textures: { uFrame: 'after' } });
+    expect(gl.errors).toEqual([]);
+  });
+
+  it('survives a context that is lost and restored between two frames', async () => {
+    const { runtime, gl, layer, draw } = await withFramebuffer();
+    const handed = watchHandOver(runtime, gl);
+    const old = layer.framebuffer;
+    gl.lose();
+    gl.restore();
+    draw('after');
+    expect(layer.framebuffer).not.toBe(old);
+    expect(handed[0].picture).toMatchObject({ textures: { uFrame: 'after' } });
+    expect(gl.errors).toEqual([]);
+  });
+
+  it('ends its session without a word when the context is lost', async () => {
+    const { session, gl } = await withFramebuffer();
+    gl.lose();
+    await session.end();
+    expect(gl.canvas).toEqual({ width: 300, height: 150 });
+    expect(gl.errors).toEqual([]);
+  });
+
+  it('gives its buffers back when the session ends, and can then not be drawn to', async () => {
+    const { session, gl, layer, draw } = await withFramebuffer({ init: { stencil: true } });
+    draw('a frame');
+    const framebuffer = layer.framebuffer;
+    await session.end();
+    expect(gl.renderbuffers.map((renderbuffer) => renderbuffer.deleted)).toEqual([true, true]);
+    expect(gl.textures.every((texture) => texture.deleted)).toBe(true);
+    // The page may still hold the framebuffer: it is the same object, with nothing in it.
+    expect(layer.framebuffer).toBe(framebuffer);
+    gl.bindFramebuffer(GL.FRAMEBUFFER, layer.framebuffer);
+    expect(gl.checkFramebufferStatus(GL.FRAMEBUFFER)).not.toBe(GL.FRAMEBUFFER_COMPLETE);
+    gl.bindFramebuffer(GL.FRAMEBUFFER, null);
+    expect(gl.canvas).toEqual({ width: 300, height: 150 });
+    expect(gl.errors).toEqual([]);
+  });
+
+  it('gives the canvas its size back after a session that made it twice as high', async () => {
+    const { session, gl } = await withFramebuffer({ attributes: { alpha: false } });
+    expect(gl.canvas).toEqual({ width: 2000, height: 2000 });
+    await session.end();
+    expect(gl.canvas).toEqual({ width: 300, height: 150 });
+  });
+
+  it('takes its size back when the page resized the canvas while it drew', async () => {
+    const { runtime, session, gl, layer } = await withFramebuffer();
+    const handed = watchHandOver(runtime, gl);
+    inFrame(runtime, session, () => {
+      gl.canvas.width = 640;
+      gl.canvas.height = 480;
+      gl.bindFramebuffer(GL.FRAMEBUFFER, layer.framebuffer);
+      gl.paint('a frame');
+      gl.bindFramebuffer(GL.FRAMEBUFFER, null);
+    });
+    expect(gl.canvas).toEqual({ width: 2000, height: 1000 });
+    expect(handed[0].picture).toMatchObject({ textures: { uFrame: 'a frame' } });
+    await session.end();
+    expect(gl.canvas).toEqual({ width: 640, height: 480 });
+    expect(gl.errors).toEqual([]);
+  });
+});
+
+describe('the canvas of an immersive session on a WebGL 1 context', () => {
   /** What a clear of a whole, untouched drawing buffer looks like. */
   const CLEARED = { canvas: true, color: [0, 0, 0, 0], depth: 1, stencil: 0, everywhere: true };
 
-  /** An immersive session whose layer draws into a context that records its clears. */
-  async function withContext(version: 1 | 2 = 2) {
+  /** An immersive session whose layer draws into the canvas of a context that records its clears. */
+  async function withContext() {
     const runtime = new FakeRuntime();
     const xr = createXRSystem(runtime);
     const session = await xr.requestSession('immersive-vr');
-    const gl = createFakeTextureGL(version);
-    session.updateRenderState({ baseLayer: new XRWebGLLayer(session, gl) });
+    const gl = createFakeTextureGL(1);
+    const layer = new XRWebGLLayer(session, gl);
+    session.updateRenderState({ baseLayer: layer });
     runtime.frame();
-    return { runtime, xr, session, gl };
+    return { runtime, xr, session, gl, layer };
   }
 
-  /** Leave a context the way a renderer might at the end of a frame. */
-  function disturb(gl: FakeTextureGL): void {
-    gl.bindFramebuffer(GL.FRAMEBUFFER, { page: 'render target' });
-    gl.enable(GL.SCISSOR_TEST);
-    gl.colorMask(false, true, false, true);
-    gl.depthMask(false);
-    gl.stencilMaskSeparate(GL.FRONT, 0x0f);
-    gl.stencilMaskSeparate(GL.BACK, 0);
-    gl.clearColor(0.25, 0.5, 0.75, 1);
-    gl.clearDepth(0.5);
-    gl.clearStencil(7);
-    if (gl.version === 2) {
-      gl.bindFramebuffer(GL.READ_FRAMEBUFFER, { page: 'read target' });
-      gl.enable(GL.RASTERIZER_DISCARD);
-    }
-  }
+  it('is the framebuffer: the layer has none of its own', async () => {
+    const { runtime, session, gl, layer } = await withContext();
+    expect(layer.framebuffer).toBeNull();
+    expect([layer.framebufferWidth, layer.framebufferHeight]).toEqual([2000, 1000]);
+    expect(gl.canvas).toEqual({ width: 2000, height: 1000 });
+    inFrame(runtime, session, () => gl.paint('drawn to the canvas'));
+    expect(gl.canvasBuffer.content).toBe('drawn to the canvas');
+    expect(runtime.submissions.at(-1)!.submission).toMatchObject({
+      canvas: gl.canvas,
+      canvasWidth: 2000,
+      canvasHeight: 1000,
+      alphaRegion: null,
+    });
+    expect(gl.framebuffers).toEqual([]);
+    expect(gl.errors).toEqual([]);
+  });
 
   it('is cleared before the callbacks of every animation frame', async () => {
     const { runtime, session, gl } = await withContext();
@@ -448,18 +987,16 @@ describe('the framebuffer of an immersive session', () => {
   });
 
   it('is cleared in full whatever state the page left, and that state is put back', async () => {
-    for (const version of [1, 2] as const) {
-      const { runtime, session, gl } = await withContext(version);
-      disturb(gl);
-      const before = clearState(gl);
-      inFrame(runtime, session, () => {
-        // The page finds its own state inside the callback, too.
-        expect(clearState(gl)).toEqual(before);
-      });
-      expect(gl.clears).toEqual([CLEARED]);
+    const { runtime, session, gl } = await withContext();
+    disturb(gl);
+    const before = clearState(gl);
+    inFrame(runtime, session, () => {
+      // The page finds its own state inside the callback, too.
       expect(clearState(gl)).toEqual(before);
-      expect(gl.errors).toEqual([]);
-    }
+    });
+    expect(gl.clears).toEqual([CLEARED]);
+    expect(clearState(gl)).toEqual(before);
+    expect(gl.errors).toEqual([]);
   });
 
   it('is left alone when no callback will run', async () => {
@@ -482,8 +1019,10 @@ describe('the framebuffer of an immersive session', () => {
     expect(ran).toBe(true);
     expect(gl.clears).toEqual([]);
   });
+});
 
-  it("is not what an inline session draws into: its canvas is the page's to clear", async () => {
+describe('the canvas of an inline session', () => {
+  it("is what the session draws into, and the page's to clear", async () => {
     const pending: ((time: number) => void)[] = [];
     const xr = createXRSystem(new FakeRuntime(), {
       scheduleInlineFrame: (callback) => {
@@ -493,13 +1032,18 @@ describe('the framebuffer of an immersive session', () => {
     });
     const session = await xr.requestSession('inline');
     const gl = createFakeTextureGL();
-    session.updateRenderState({ baseLayer: new XRWebGLLayer(session, gl) });
+    const layer = new XRWebGLLayer(session, gl);
+    session.updateRenderState({ baseLayer: layer });
     pending.shift()!(0);
     let ran = false;
     session.requestAnimationFrame(() => (ran = true));
     pending.shift()!(16);
     expect(ran).toBe(true);
+    // A WebGL 2 context, and still no framebuffer of the layer's: nothing was made or cleared.
+    expect(layer.framebuffer).toBeNull();
     expect(gl.clears).toEqual([]);
+    expect(gl.framebuffers).toEqual([]);
+    expect(gl.canvas).toEqual({ width: 300, height: 150 });
   });
 });
 
