@@ -1,0 +1,288 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Babylon.js on the simulated headset</title>
+    <style>
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        overflow: hidden;
+      }
+      #renderCanvas {
+        width: 100%;
+        height: 100%;
+        display: block;
+        touch-action: none;
+      }
+    </style>
+    <!--
+      A Babylon.js scene written the way Babylon's documentation describes, with nothing of
+      Unworn in it: an engine on a canvas, createDefaultXRExperienceAsync() with its own button,
+      its controllers and pointer selection, a box that answers a pick, and in AR its hit test.
+      What Babylon tells the page is kept in window.app, for a test to read.
+
+      /babylon/                      an immersive-vr session
+      /babylon/?mode=ar              an immersive-ar session, with hit test and depth sensing
+      /babylon/?mode=ar&depth=gpu    the same, with depth as a texture for occlusion
+
+      Babylon's scenes are left-handed: z runs away from the viewer. A point (x, y, z) of this
+      scene is (x, y, -z) in WebXR's coordinates.
+
+      The library is read from this folder's node_modules (see ../../serve.mjs).
+    -->
+    <script src="/vendor/babylonjs/babylon.js"></script>
+  </head>
+  <body>
+    <canvas id="renderCanvas"></canvas>
+    <script>
+      const query = new URLSearchParams(location.search);
+      const sessionMode = query.get('mode') === 'ar' ? 'immersive-ar' : 'immersive-vr';
+
+      const app = (window.app = {
+        mode: sessionMode,
+        ready: false,
+        states: [],
+        features: null,
+        controllers: [],
+        picks: [],
+        pointerDowns: 0,
+        triggers: [],
+        squeezes: [],
+        thumbstick: null,
+        teleports: [],
+        hits: 0,
+        hit: null,
+        placed: [],
+        depth: null,
+      });
+
+      // Left as it comes, Babylon fetches three things from the web in a session: a description
+      // of each controller from an online repository, a model of it, and the material of the
+      // small sphere it shows at a controller for touching things. This page loads nothing from
+      // the network: it points Babylon at a repository of its own (./controllers, which holds
+      // one description, of a controller with a trigger, a squeeze and a thumbstick in the
+      // xr-standard layout), draws a block of its own in each hand instead of a model, and gives
+      // the sphere a material. ?assets=online leaves Babylon as it comes.
+      const online = query.get('assets') === 'online';
+
+      const canvas = document.getElementById('renderCanvas');
+      const engine = new BABYLON.Engine(canvas, true);
+
+      // A colour that is the same from every side, so that a test can tell things by their pixels.
+      function flat(scene, name, r, g, b) {
+        const material = new BABYLON.StandardMaterial(name, scene);
+        material.disableLighting = true;
+        material.emissiveColor = new BABYLON.Color3(r, g, b);
+        return material;
+      }
+
+      async function createScene() {
+        const scene = new BABYLON.Scene(engine);
+        scene.clearColor =
+          sessionMode === 'immersive-ar'
+            ? new BABYLON.Color4(0, 0, 0, 0)
+            : new BABYLON.Color4(0.06, 0.08, 0.11, 1);
+
+        // Before the session, the page is looked at from where the wearer will stand.
+        const camera = new BABYLON.FreeCamera('camera', new BABYLON.Vector3(0, 1.6, 0), scene);
+        camera.setTarget(new BABYLON.Vector3(0, 1.3, 1.5));
+        camera.minZ = 0.05;
+        camera.attachControl(canvas, true);
+        new BABYLON.HemisphericLight('light', new BABYLON.Vector3(0, 1, 0), scene);
+
+        const box = (name, x, y, z, material) => {
+          const mesh = BABYLON.MeshBuilder.CreateBox(name, { size: 0.3 }, scene);
+          mesh.position.set(x, y, z);
+          mesh.material = material;
+          return mesh;
+        };
+        const red = flat(scene, 'red', 1, 0, 0);
+        const yellow = flat(scene, 'yellow', 1, 1, 0);
+        const target = box('target', 0, 1.3, 1.5, red);
+        box('left-box', -1.5, 1.3, 0, flat(scene, 'green', 0, 1, 0));
+        box('right-box', 1.5, 1.3, 0, flat(scene, 'blue', 0, 0, 1));
+        // A post one metre tall that stands on the floor, ahead and to the right.
+        const post = BABYLON.MeshBuilder.CreateCylinder(
+          'post',
+          { height: 1, diameter: 0.06 },
+          scene,
+        );
+        post.position.set(0.6, 0.5, 1.5);
+        post.material = flat(scene, 'white', 1, 1, 1);
+        post.isPickable = false;
+
+        // A pick on the box, by a mouse or by a controller's ray: change colour and say where.
+        target.actionManager = new BABYLON.ActionManager(scene);
+        target.actionManager.registerAction(
+          new BABYLON.ExecuteCodeAction(BABYLON.ActionManager.OnPickTrigger, (event) => {
+            const pick = event.additionalData;
+            const point = pick?.pickedPoint;
+            app.picks.push({
+              mesh: event.meshUnderPointer?.name ?? event.source?.name ?? null,
+              point: point ? [point.x, point.y, point.z] : null,
+            });
+            target.material = app.picks.length % 2 ? yellow : red;
+          }),
+        );
+        scene.onPointerObservable.add((info) => {
+          if (info.type === BABYLON.PointerEventTypes.POINTERDOWN) app.pointerDowns++;
+        });
+
+        // A floor of its own for VR, to stand and to teleport on; in AR the real floor is seen.
+        const ground = BABYLON.MeshBuilder.CreateGround('ground', { width: 8, height: 8 }, scene);
+        ground.material = flat(scene, 'ground', 0.22, 0.26, 0.31);
+        ground.isVisible = sessionMode === 'immersive-vr';
+
+        const xr = await scene.createDefaultXRExperienceAsync({
+          floorMeshes: [ground],
+          uiOptions: { sessionMode, referenceSpaceType: 'local-floor' },
+          // hit-test, anchors, plane-detection and hand-tracking, where the device has them.
+          optionalFeatures: true,
+          inputOptions: online
+            ? {}
+            : {
+                customControllersRepositoryURL: new URL('controllers', location.href).href,
+                doNotLoadControllerMeshes: true,
+              },
+          nearInteractionOptions: online
+            ? {}
+            : { motionControllerOrbMaterial: flat(scene, 'touch', 0.4, 0.7, 1) },
+        });
+        window.xr = xr;
+        const helper = xr.baseExperience;
+
+        const names = ['ENTERING_XR', 'EXITING_XR', 'IN_XR', 'NOT_IN_XR'];
+        helper.onStateChangedObservable.add((state) => {
+          app.states.push(names[state]);
+          if (state === BABYLON.WebXRState.IN_XR) {
+            app.features = [...(helper.sessionManager.session.enabledFeatures ?? [])];
+          }
+        });
+
+        // Babylon's own way of moving about in VR: thumbstick forward, aim at the floor, let go.
+        xr.teleportation?.onAfterCameraTeleport.add((position) => {
+          app.teleports.push([position.x, position.y, position.z]);
+        });
+
+        // In AR: leaves a marker where the hit test is. Set below.
+        let place = () => {};
+
+        // Each controller: what Babylon takes it for, a block in the hand, and its trigger.
+        xr.input.onControllerAddedObservable.add((controller) => {
+          const entry = { hand: controller.inputSource.handedness, profile: null, components: [] };
+          app.controllers.push(entry);
+          if (controller.grip) {
+            const held = BABYLON.MeshBuilder.CreateBox(
+              `held-${entry.hand}`,
+              { width: 0.04, height: 0.04, depth: 0.12 },
+              scene,
+            );
+            held.material = flat(scene, `held-${entry.hand}`, 1, 0.5, 0);
+            held.isPickable = false;
+            held.parent = controller.grip;
+          }
+          controller.onMotionControllerInitObservable.add((motionController) => {
+            entry.profile = motionController.profileId;
+            entry.components = motionController.getComponentIds();
+            motionController.getMainComponent().onButtonStateChangedObservable.add((component) => {
+              if (!component.changes.pressed || !component.pressed) return;
+              app.triggers.push(entry.hand);
+              place();
+            });
+            const squeeze = motionController.getComponentOfType('squeeze');
+            squeeze?.onButtonStateChangedObservable.add((component) => {
+              if (component.changes.pressed && component.pressed) app.squeezes.push(entry.hand);
+            });
+            const thumbstick = motionController.getComponentOfType('thumbstick');
+            thumbstick?.onAxisValueChangedObservable.add((axes) => {
+              app.thumbstick = { hand: entry.hand, x: axes.x, y: axes.y };
+            });
+          });
+        });
+
+        if (sessionMode === 'immersive-ar') {
+          // Where the ray from the middle of the view meets the real room: a magenta disc there,
+          // and at a press of a trigger, a copy of it left behind.
+          const marker = BABYLON.MeshBuilder.CreateCylinder(
+            'marker',
+            { height: 0.02, diameter: 0.24 },
+            scene,
+          );
+          marker.material = flat(scene, 'magenta', 1, 0, 1);
+          marker.isPickable = false;
+          marker.isVisible = false;
+          marker.rotationQuaternion = new BABYLON.Quaternion();
+          const hitTest = helper.featuresManager.enableFeature(BABYLON.WebXRHitTest, 'latest');
+          hitTest.onHitTestResultObservable.add((results) => {
+            marker.isVisible = results.length > 0;
+            if (!results.length) return;
+            app.hits++;
+            results[0].transformationMatrix.decompose(
+              undefined,
+              marker.rotationQuaternion,
+              marker.position,
+            );
+            app.hit = [marker.position.x, marker.position.y, marker.position.z];
+          });
+          place = () => {
+            if (!marker.isVisible) return;
+            const copy = marker.clone(`placed-${app.placed.length}`);
+            copy.rotationQuaternion = marker.rotationQuaternion.clone();
+            app.placed.push([copy.position.x, copy.position.y, copy.position.z]);
+          };
+
+          // How far away the real room is, as the device measures it. As Babylon's documentation
+          // asks for it, the page reads the distance in the middle of the view in script;
+          // ?depth=gpu asks for a depth texture instead, which Babylon's materials read to hide
+          // what is behind a real thing.
+          const depth = helper.featuresManager.enableFeature(
+            BABYLON.WebXRFeatureName.DEPTH_SENSING,
+            'latest',
+            query.get('depth') === 'gpu'
+              ? { dataFormatPreference: ['float', 'luminance-alpha'], usagePreference: ['gpu'] }
+              : { dataFormatPreference: ['ushort', 'float'], usagePreference: ['cpu', 'gpu'] },
+          );
+          // Two boxes whose materials are made now, after depth sensing was enabled: those are
+          // the materials Babylon gives its occlusion to. The cyan one is two metres ahead. The
+          // violet one is 4.2 m ahead: in a room that ends before that, it is behind the wall.
+          const near = box('near', -0.8, 1.2, 2, flat(scene, 'cyan', 0, 1, 1));
+          near.scaling.setAll(2 / 3);
+          near.isPickable = false;
+          const behind = box('behind', -0.8, 1.7, 4.2, flat(scene, 'violet', 0.5, 0, 1));
+          behind.scaling.setAll(5 / 3);
+          behind.isPickable = false;
+
+          helper.sessionManager.onXRFrameObservable.add(() => {
+            if (depth.attached && depth.depthUsage === 'gpu' && depth.width) {
+              app.depth = {
+                usage: depth.depthUsage,
+                format: depth.depthDataFormat,
+                width: depth.width,
+                height: depth.height,
+                texture: depth.latestDepthImageTexture?.getClassName() ?? null,
+              };
+            }
+          });
+          depth.onGetDepthInMetersAvailable.add((getDepthInMeters) => {
+            app.depth = {
+              usage: depth.depthUsage,
+              format: depth.depthDataFormat,
+              width: depth.width,
+              height: depth.height,
+              middle: getDepthInMeters(0.5, 0.5),
+            };
+          });
+        }
+        app.ready = true;
+        return scene;
+      }
+
+      createScene().then((scene) => {
+        engine.runRenderLoop(() => scene.render());
+      });
+      addEventListener('resize', () => engine.resize());
+    </script>
+  </body>
+</html>

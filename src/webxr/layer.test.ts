@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { XRLayer, XRWebGLLayer, markXRCompatible } from './layer.js';
 import { XRViewport } from './pose.js';
 import type { XRView } from './pose.js';
@@ -75,6 +75,50 @@ describe('XRWebGLLayer', () => {
     unknown.attributes = null;
     expect(new XRWebGLLayer(session, unknown, { antialias: false }).antialias).toBe(false);
     expect(new XRWebGLLayer(session, unknown).antialias).toBe(true);
+  });
+
+  it('says in the console that a canvas without alpha hides the real world, once', async () => {
+    const warnings: unknown[][] = [];
+    const warn = vi.spyOn(console, 'warn').mockImplementation((...words) => {
+      warnings.push(words);
+    });
+    try {
+      const runtime = new FakeRuntime();
+      const xr = createXRSystem(runtime);
+      const opaque = createFakeGL();
+      opaque.attributes = { alpha: false };
+      const withAlpha = createFakeGL();
+      withAlpha.attributes = { alpha: true };
+
+      // Nothing to say where nothing shows through anyway, where the canvas has an alpha
+      // channel, or where the page asked for a layer without one.
+      const vr = await xr.requestSession('immersive-vr');
+      new XRWebGLLayer(vr, opaque);
+      await vr.end();
+      const ar = await xr.requestSession('immersive-ar');
+      new XRWebGLLayer(ar, withAlpha);
+      new XRWebGLLayer(ar, createFakeGL());
+      new XRWebGLLayer(ar, opaque, { alpha: false });
+      expect(warnings).toEqual([]);
+
+      // A layer with alpha (the default) on a canvas without: a browser would show the world.
+      new XRWebGLLayer(ar, opaque);
+      expect(warnings).toHaveLength(1);
+      expect(String(warnings[0][0])).toMatch(/alpha: false.*real world is hidden/);
+      new XRWebGLLayer(ar, opaque, { alpha: true });
+      expect(warnings).toHaveLength(1);
+
+      // A display that adds light shows black as nothing, with or without alpha.
+      await ar.end();
+      runtime.blendModes['immersive-ar'] = 'additive';
+      const glasses = await xr.requestSession('immersive-ar');
+      const other = createFakeGL();
+      other.attributes = { alpha: false };
+      new XRWebGLLayer(glasses, other);
+      expect(warnings).toHaveLength(1);
+    } finally {
+      warn.mockRestore();
+    }
   });
 
   it('gives each view the viewport of the device', async () => {

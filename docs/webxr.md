@@ -325,9 +325,20 @@ depth-buffer values, not distances. A runtime can ask for exactly that by declar
   projection: with distance `d` and the session's `depthNear` `n` and `depthFar` `f` in that
   frame, `v = f (d − n) / (d (f − n))`, kept within 0–1, and 1 where there is no reading, so that
   nothing is hidden there. Back to metres: `d = n f / (f − v (f − n))`;
-- `textureType` `'texture-array'`, `imageIndex` the view's index, `rawValueToMeters` 0 (no factor
-  turns such a value into metres), and `depthNear` and `depthFar` giving `n` and `f`. Rows are
-  bottom-up as above;
+- `textureType` `'texture-array'`, `imageIndex` the view's index, and `depthNear` and `depthFar`
+  giving `n` and `f`;
+- `rawValueToMeters` 1. No factor turns such a value into metres; 1 leaves it as it is, and is
+  what Quest Browser gives with its depth-buffer values according to PlayCanvas's engine
+  ([playcanvas/engine#10373](https://github.com/playcanvas/engine/pull/10373)); it has not been
+  measured for this project. Babylon.js multiplies every texel by the factor before it compares
+  it with `gl_FragCoord.z`;
+- rows bottom-up as above, and yet the identity for `normDepthBufferFromNormView`. The renderers
+  that read an array texture do not give the transform a normalised view coordinate (y down), but
+  the fragment's position in the view as WebGL counts it (y up), which is already where to
+  sample: Babylon.js 9.40.0 and the shader in
+  [PlayCanvas's manual](https://developer.playcanvas.com/user-manual/xr/ar/depth-sensing/) do so,
+  and three.js uses no transform. That those renderers are right on a Quest is taken from their
+  code, not from a measurement of the matrix a Quest gives;
 - when a view has no image, a layer of 1 and `null` from `getDepthInformation()` for that view;
   when no view has one, or depth sensing is paused, a texture refilled with 1, so that a renderer
   that kept it stops hiding things;
@@ -341,7 +352,9 @@ affected.
 
 This encoding is not in the module. A page that reads depth textures as the module describes
 gets the wrong numbers from a runtime that declares it, so it is the runtime's choice: `'raw'`
-(the default) for pages that follow the module, `'depth-buffer'` for three.js.
+(the default) for pages that follow the module, `'depth-buffer'` for three.js and Babylon.js.
+PlayCanvas reads either kind: it takes a view's `depthNear` and `depthFar` as the sign of
+depth-buffer values.
 
 ### Occlusion with three.js
 
@@ -546,6 +559,12 @@ the lining up.
   `stencil` and `alpha` members of `XRWebGLLayerInit` have no effect; `ignoreDepthValues` is
   always `true`. The canvas is cleared before each frame as an opaque framebuffer is, with one
   gap: if the page has set the draw buffer of the canvas to `NONE`, its colour is not cleared.
+- **A canvas without an alpha channel hides the real world.** This follows from the last point.
+  A browser's layer has an alpha channel of its own unless it is made with `alpha: false`; here a
+  WebGL context created with `alpha: false` leaves nothing see-through, so in a session whose
+  blend mode is `'alpha-blend'` the page's picture covers the room. `new pc.Application(canvas)`
+  of PlayCanvas and three.js's `WebGLRenderer` without `alpha: true` create such contexts. The
+  layer writes a warning to the console when it is made on one.
 - **Depth textures are ordinary textures** of the page's context, filled from script once per
   frame, and `XRWebGLDepthInformation` has the extra members `isValid`, `depthNear` and
   `depthFar`. With a runtime that declares the `'depth-buffer'` texture encoding, the texture is
@@ -582,8 +601,20 @@ The automated tests cover the layer itself. As a manual check, three.js r188 (`W
 has been run unmodified against the layer in Chrome, with a minimal runtime that delivers frames
 from `requestAnimationFrame`: entering and leaving VR and AR, stereo rendering into the canvas,
 controller and select events, hand joints, hit test results, a session ended by the device, and
-restoring the page afterwards. A-Frame, Babylon.js, `<model-viewer>` and the Immersive Web samples
-have not been run against it yet.
+restoring the page afterwards.
+
+A-Frame, Babylon.js and PlayCanvas are checked by tests, with the simulated headset as the device:
+a page written with each, as its documentation describes, is opened in headless Chrome and driven
+with the command-line tool's commands. The pages, the tests and what they found are in
+[`compat/`](../compat/README.md).
+
+| Library           | Checked                                                                                                                                                                                                                                                                                                                                                                                                 | Not checked, or not working                                                                                                                                                                                                                                                                                                 |
+| ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| A-Frame 1.8.0     | VR and AR sessions from its own buttons, on `local-floor`; the scene in both eyes; a click through `cursor="rayOrigin: xrselect"`; `ar-hit-test` placing a thing on the floor; `hide-on-enter-ar`.                                                                                                                                                                                                      | `laser-controls` do not take up a controller that has only generic profiles, as the simulated ones do ([why](../compat/README.md#what-does-not-work)). Hand tracking, anchors, DOM overlay and layers: not checked.                                                                                                         |
+| Babylon.js 9.40.0 | VR and AR sessions from the button of `createDefaultXRExperienceAsync()`, on `local-floor`; the scene in both eyes; controllers with trigger, squeeze and thumbstick, held where the hands are; pointer selection; teleportation (an offset reference space); `WebXRHitTest`; `WebXRDepthSensing` in script, and as a texture that hides what is behind the room; the end of the session by the device. | Hand tracking (the feature does not attach: the device grants no `hand-tracking`), near interaction, anchors, plane detection, DOM overlay, layers, WebGPU: not checked.                                                                                                                                                    |
+| PlayCanvas 2.25.0 | VR and AR sessions from `camera.camera.startXr()`, on `local-floor`, with a WebGL 2 device; the scene in both eyes; the input sources of `app.xr.input` with their grip, ray, select and squeeze events and gamepad; picking along an input source's ray; `app.xr.hitTest`; depth sensing in script (`getDepth()`), and as a texture read by the shader of PlayCanvas's manual; the end of the session. | In AR, a canvas without an alpha channel (`new pc.Application(canvas)`) hides the room ([why](../compat/README.md#what-does-not-work)). Hands, anchors, plane and mesh detection, light estimation, image tracking, DOM overlay, camera access, a WebGPU device, and the XR scripts that ship with the engine: not checked. |
+
+`<model-viewer>` and the Immersive Web samples have not been run against it yet.
 
 Depth sensing was checked in headless Chrome 159 (WebGL through ANGLE's SwiftShader backend) with
 a minimal runtime that hands over fixed depth images:
@@ -607,8 +638,16 @@ are in front of them, and the end-to-end tests (`cli/end-to-end.browser.ts`) rea
 the wall the wearer faces in script, within 10 cm at 3.9 m, and hide a cube that a page draws
 beyond that wall by drawing the depth texture into the depth buffer.
 
-Not run: other browsers, a comparison with the depth of a physical headset, and any library other
-than three.js.
+Babylon.js 9.40.0 was checked the same way with the simulated headset
+([`compat/`](../compat/README.md)): with `'gpu-optimized'` depth its materials hide a box behind
+the room's far wall and show one in front of it, and a sheet drawn 3 m away is cut out along the
+table and the plant that stand in front of it; with `'cpu-optimized'` depth it reads the distance
+of the wall in script. PlayCanvas 2.25.0, given the depth texture, drew through the shader of its
+manual the same distances at five points of the view as its `getDepth()` gave in script in a
+`'cpu-optimized'` session, within 15 cm, and the right way up.
+
+Not run: other browsers, a comparison with the depth of a physical headset, and reading depth
+with any library other than three.js, Babylon.js and PlayCanvas.
 
 ## Tests
 

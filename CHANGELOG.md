@@ -11,6 +11,9 @@ versions will follow [Semantic Versioning](https://semver.org/) once there is a 
   (a new option of the WebXR layer, `onViewerPose`), where they used the space the page had asked
   for last. A page that asks for several spaces is read rightly, and a space the page moves, as a
   teleport does, is followed.
+- Depth textures of the `'depth-buffer'` encoding report `rawValueToMeters` 1 (was 0) and the
+  identity as `normDepthBufferFromNormView` (was a flip of y), which is how Babylon.js and
+  PlayCanvas read an array texture; three.js reads them as before.
 - A page opened by the tool over plain http from a name other than this machine's own is treated
   as a secure context, as pages that use WebXR are where they are deployed.
 - A command of the command-line tool that names no session belongs to the project folder it is
@@ -73,6 +76,12 @@ versions will follow [Semantic Versioning](https://semver.org/) once there is a 
   example uses it to hide its blocks behind the room's furniture. A depth texture holds
   depth-buffer values, which is what three.js reads; `depthTexture: 'raw'`
   (`unworn open --depth-texture raw`) gives the texture the module describes. See `docs/webxr.md`.
+- `compat/`: pages written with A-Frame 1.8.0, Babylon.js 9.40.0 and PlayCanvas 2.25.0, and tests
+  that run them on the simulated headset in VR and AR (sessions from each library's own button,
+  controllers, picking, teleporting, hit test, depth in script and as a texture). Its README lists
+  what does not work with each. A job of the continuous integration runs them.
+- A console warning when an `XRWebGLLayer` with alpha is made on a canvas without an alpha channel
+  in an `'alpha-blend'` session: the room is hidden here and would be seen in a browser.
 - Recording a run: `record_start` and `record_stop` (command line, MCP server), and
   `startRecording()` / `stopRecording()` in the library and in the page, give a video of the
   wearer's view, the app's frame or the room from outside. Frames are taken in simulated time, so

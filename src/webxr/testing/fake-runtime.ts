@@ -331,7 +331,7 @@ export interface FakeGL extends XRWebGLContextLike {
   /** Set to make `isContextLost()` report a lost context. */
   lost: boolean;
   /** What `getContextAttributes()` returns. */
-  attributes: { antialias?: boolean; xrCompatible?: boolean } | null;
+  attributes: { antialias?: boolean; alpha?: boolean; xrCompatible?: boolean } | null;
 }
 
 /** Make a fake WebGL context whose drawing buffer always has the size of its canvas. */

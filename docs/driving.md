@@ -143,9 +143,9 @@ JSON Schema.
 | `evaluate`           | Run JavaScript in the page and return its value: `unworn evaluate "app.state"`.                                                                                                   |
 | `console`            | What the page wrote to its console, and its errors.                                                                                                                               |
 
-`enter_xr` looks first for the buttons that three.js makes (checked) and for the names that
-A-Frame, Babylon.js and `<model-viewer>` give theirs (not yet checked against those libraries),
-then for any button whose words say "enter", "start" or the like with "VR", "AR" or "XR". A page
+`enter_xr` looks first for the buttons that three.js, A-Frame and Babylon.js make (checked with
+three.js r188, A-Frame 1.8.0 and Babylon.js 9.40.0) and for the name `<model-viewer>` gives its
+own (not yet checked), then for any button whose words say "enter", "start" or the like with "VR", "AR" or "XR". A page
 often makes its button a moment after it has loaded, so it keeps looking for five seconds
 (`--wait-ms`); when it finds none, it lists the buttons that are on the page.
 

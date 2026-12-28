@@ -22,6 +22,7 @@ import {
   prepareDepth,
   readingsAsFloat32,
   readingsAsUint16,
+  topDownBufferTransform,
 } from './depth.js';
 import type { DepthInformationState } from './depth.js';
 import { CONSTRUCT, STATE, defineInterface, domError, requireArguments } from './internal.js';
@@ -618,9 +619,17 @@ function arrayDepthInformation(
     frame,
     width: record.width,
     height: record.height,
-    normDepthBufferFromNormView: bottomUpBufferTransform(),
-    // No factor turns a depth-buffer value into metres; see depthNear and depthFar.
-    rawValueToMeters: 0,
+    // The identity, although the rows are bottom-up: renderers that read an array texture give
+    // this transform the fragment's position in the view counted from the bottom, as WebGL
+    // counts it, and not the module's normalised view coordinate (Babylon.js, and the shader
+    // in PlayCanvas's guide), or use no transform at all (three.js).
+    normDepthBufferFromNormView: topDownBufferTransform(),
+    // No factor turns a depth-buffer value into metres (see depthNear and depthFar), so the
+    // factor is one that leaves the value alone. PlayCanvas's engine notes that Quest Browser
+    // gives 1 with its depth-buffer values, and a renderer that multiplies every texel by the
+    // factor before comparing it with a fragment's own depth (Babylon.js does) hides everything
+    // if it is 0.
+    rawValueToMeters: 1,
     geometry,
     texture: record.texture,
     textureType: 'texture-array',

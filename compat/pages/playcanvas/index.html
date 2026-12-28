@@ -1,0 +1,433 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>PlayCanvas on the simulated headset</title>
+    <style>
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        overflow: hidden;
+        background: #10151c;
+      }
+      #application {
+        width: 100%;
+        height: 100%;
+        display: block;
+      }
+      #enter {
+        position: absolute;
+        left: 50%;
+        bottom: 2rem;
+        transform: translateX(-50%);
+        font:
+          16px system-ui,
+          sans-serif;
+        padding: 0.6rem 1.2rem;
+      }
+    </style>
+    <!--
+      A PlayCanvas application written the way PlayCanvas's manual and examples describe, with
+      nothing of Unworn in it: a WebGL 2 graphics device and an application on a canvas, a camera
+      that starts an XR session, the input sources of app.xr.input with a ray for picking, and in
+      AR its hit test and depth sensing. PlayCanvas has no "enter" button of its own: the page
+      has one, as its examples do. What PlayCanvas tells the page is kept in window.app, for a
+      test to read.
+
+      /playcanvas/                        an immersive-vr session
+      /playcanvas/?mode=ar                an immersive-ar session, with hit test and depth sensing
+      /playcanvas/?mode=ar&depth=gpu      the same, with depth as a texture, drawn as shades of grey
+      /playcanvas/?mode=ar&canvas=opaque  the same as ?mode=ar, on a canvas without an alpha
+                                          channel, which is what "new pc.Application(canvas)" makes
+
+      The library is read from this folder's node_modules (see ../../serve.mjs).
+    -->
+  </head>
+  <body>
+    <canvas id="application"></canvas>
+    <button id="enter" type="button" disabled>Enter VR</button>
+    <script type="module">
+      import * as pc from '/vendor/playcanvas/playcanvas.min.mjs';
+
+      const query = new URLSearchParams(location.search);
+      const ar = query.get('mode') === 'ar';
+      const depthAsTexture = query.get('depth') === 'gpu';
+      const type = ar ? pc.XRTYPE_AR : pc.XRTYPE_VR;
+
+      const app = (window.app = {
+        mode: type,
+        states: [],
+        errors: [],
+        session: null,
+        controllers: [],
+        hands: {},
+        selects: [],
+        picks: [],
+        squeezes: [],
+        thumbstick: null,
+        hits: 0,
+        hit: null,
+        placed: [],
+        depth: null,
+      });
+
+      // A graphics device, then an application with the systems it uses, as in the manual.
+      // WebGL 2 is asked for: a depth texture needs it.
+      const canvas = document.getElementById('application');
+      const device = await pc.createGraphicsDevice(canvas, {
+        deviceTypes: [pc.DEVICETYPE_WEBGL2],
+        // PlayCanvas's default is a canvas with an alpha channel.
+        alpha: query.get('canvas') !== 'opaque',
+      });
+      const options = new pc.AppOptions();
+      options.graphicsDevice = device;
+      options.xr = pc.XrManager;
+      options.componentSystems = [pc.RenderComponentSystem, pc.CameraComponentSystem];
+      options.resourceHandlers = [];
+      const application = new pc.AppBase(canvas);
+      application.init(options);
+      application.setCanvasFillMode(pc.FILLMODE_FILL_WINDOW);
+      application.setCanvasResolution(pc.RESOLUTION_AUTO);
+      window.addEventListener('resize', () => application.resizeCanvas());
+      window.pc = pc;
+      window.application = application;
+
+      // Flat colours, the same whatever the light, so that a test can find them in a picture.
+      const flat = (name, r, g, b) => {
+        const material = new pc.StandardMaterial();
+        material.name = name;
+        material.useLighting = false;
+        material.diffuse = new pc.Color(0, 0, 0);
+        material.emissive = new pc.Color(r, g, b);
+        material.update();
+        return material;
+      };
+      const shape = (name, kind, material, position, scale) => {
+        const entity = new pc.Entity(name);
+        entity.addComponent('render', { type: kind, material });
+        entity.setLocalScale(...scale);
+        entity.setPosition(...position);
+        application.root.addChild(entity);
+        return entity;
+      };
+
+      // A red box a little below eye level, 1.5 m ahead; a white post standing on the floor to
+      // its right; a green box to the wearer's left and a blue one to the right.
+      const red = flat('red', 1, 0, 0);
+      const yellow = flat('yellow', 1, 1, 0);
+      const target = shape('target', 'box', red, [0, 1.3, -1.5], [0.3, 0.3, 0.3]);
+      shape('post', 'box', flat('white', 1, 1, 1), [0.6, 0.5, -1.5], [0.1, 1, 0.1]);
+      const leftBox = shape(
+        'left-box',
+        'box',
+        flat('green', 0, 1, 0),
+        [-1.5, 1.3, 0],
+        [0.3, 0.3, 0.3],
+      );
+      const rightBox = shape(
+        'right-box',
+        'box',
+        flat('blue', 0, 0, 1),
+        [1.5, 1.3, 0],
+        [0.3, 0.3, 0.3],
+      );
+      const pickable = [target, leftBox, rightBox];
+      if (!ar) {
+        shape(
+          'ground',
+          'plane',
+          flat('ground', 0x39 / 255, 0x42 / 255, 0x4e / 255),
+          [0, 0, 0],
+          [8, 1, 8],
+        );
+      }
+
+      // The camera is the child of an entity that stands for the floor under the wearer: in a
+      // session PlayCanvas moves the camera within it as the head moves.
+      const rig = new pc.Entity('rig');
+      application.root.addChild(rig);
+      const camera = new pc.Entity('camera');
+      camera.addComponent('camera', {
+        // In AR the room is seen where the app draws nothing.
+        clearColor: ar
+          ? new pc.Color(0, 0, 0, 0)
+          : new pc.Color(0x10 / 255, 0x15 / 255, 0x1c / 255),
+        nearClip: 0.1,
+        farClip: 100,
+      });
+      camera.setLocalPosition(0, 1.6, 0);
+      rig.addChild(camera);
+
+      application.start();
+
+      // Starting and ending the session.
+      const xr = application.xr;
+      const button = document.getElementById('enter');
+      button.textContent = ar ? 'Enter AR' : 'Enter VR';
+      const available = () => {
+        button.disabled = !xr.isAvailable(type);
+      };
+      xr.on(`available:${type}`, available);
+      available();
+
+      button.addEventListener('click', () => {
+        const start = {
+          callback: (error) => {
+            if (error) app.errors.push(error.message);
+          },
+        };
+        if (ar) {
+          start.depthSensing = {
+            usagePreference: depthAsTexture
+              ? pc.XRDEPTHSENSINGUSAGE_GPU
+              : pc.XRDEPTHSENSINGUSAGE_CPU,
+            dataFormatPreference: pc.XRDEPTHSENSINGFORMAT_F32,
+          };
+        }
+        camera.camera.startXr(type, pc.XRSPACE_LOCALFLOOR, start);
+      });
+      xr.on('start', () => {
+        app.states.push('start');
+        app.session = {
+          type: xr.type,
+          spaceType: xr.spaceType,
+          features: [...(xr.session.enabledFeatures ?? [])],
+        };
+        button.hidden = true;
+      });
+      xr.on('end', () => {
+        app.states.push('end');
+        button.hidden = false;
+      });
+      xr.on('error', (error) => app.errors.push(error.message));
+
+      // Controllers: a block where each is held, and a ray along which it points.
+      const orange = flat('orange', 1, 0.5, 0);
+      const blocks = new Map();
+      xr.input.on('add', (inputSource) => {
+        const block = shape(
+          `held-${inputSource.handedness}`,
+          'box',
+          orange,
+          [0, 0, 0],
+          [0.05, 0.05, 0.12],
+        );
+        block.enabled = false;
+        blocks.set(inputSource, block);
+        app.controllers.push({
+          hand: inputSource.handedness,
+          targetRayMode: inputSource.targetRayMode,
+          profiles: [...inputSource.profiles],
+          buttons: inputSource.gamepad ? inputSource.gamepad.buttons.length : 0,
+        });
+      });
+      xr.input.on('remove', (inputSource) => {
+        blocks.get(inputSource)?.destroy();
+        blocks.delete(inputSource);
+        app.controllers = app.controllers.filter(({ hand }) => hand !== inputSource.handedness);
+        delete app.hands[inputSource.handedness];
+      });
+
+      const list = (vector) => [vector.x, vector.y, vector.z];
+
+      // The trigger: whatever the controller's ray meets first is picked.
+      const ray = new pc.Ray();
+      const point = new pc.Vec3();
+      xr.input.on('select', (inputSource) => {
+        app.selects.push(inputSource.handedness);
+        ray.set(inputSource.getOrigin(), inputSource.getDirection());
+        let nearest = null;
+        for (const entity of pickable) {
+          if (!entity.render.meshInstances[0].aabb.intersectsRay(ray, point)) continue;
+          const distance = point.distance(ray.origin);
+          if (!nearest || distance < nearest.distance) {
+            nearest = { entity, distance, point: list(point) };
+          }
+        }
+        if (nearest) {
+          app.picks.push({ entity: nearest.entity.name, point: nearest.point });
+          if (nearest.entity === target) {
+            target.render.material = target.render.material === red ? yellow : red;
+          }
+        } else if (ar && marker.enabled) {
+          // In AR a press that picks nothing leaves a copy of the marker where it is.
+          const copy = marker.clone();
+          application.root.addChild(copy);
+          app.placed.push(list(copy.getPosition()));
+        }
+      });
+      xr.input.on('squeeze', (inputSource) => app.squeezes.push(inputSource.handedness));
+
+      application.on('update', () => {
+        for (const [inputSource, block] of blocks) {
+          block.enabled = inputSource.grip;
+          if (inputSource.grip) {
+            block.setPosition(inputSource.getPosition());
+            block.setRotation(inputSource.getRotation());
+          }
+          app.hands[inputSource.handedness] = {
+            grip: inputSource.grip ? list(inputSource.getPosition()) : null,
+            origin: list(inputSource.getOrigin()),
+            direction: list(inputSource.getDirection()),
+          };
+          const axes = inputSource.gamepad ? inputSource.gamepad.axes : [];
+          if (axes[2] || axes[3]) {
+            app.thumbstick = { hand: inputSource.handedness, x: axes[2], y: axes[3] };
+          }
+        }
+      });
+
+      // AR: a marker that lies where a ray from the middle of the view meets the room.
+      const marker = shape(
+        'marker',
+        'cylinder',
+        flat('magenta', 1, 0, 1),
+        [0, 0, 0],
+        [0.3, 0.01, 0.3],
+      );
+      marker.enabled = false;
+      xr.on('start', () => {
+        if (!ar || !xr.hitTest.supported) return;
+        xr.hitTest.start({
+          spaceType: pc.XRSPACE_VIEWER,
+          callback: (error, hitTestSource) => {
+            if (error) {
+              app.errors.push(error.message);
+              return;
+            }
+            hitTestSource.on('result', (position, rotation) => {
+              marker.enabled = true;
+              marker.setPosition(position);
+              marker.setRotation(rotation);
+              app.hits++;
+              app.hit = list(position);
+            });
+          },
+        });
+      });
+
+      // AR: how far away the room is, as the device measures it. In script, a view's getDepth()
+      // gives the distance at a point of the view; these are the points this page asks about.
+      const points = [
+        [0.5, 0.5],
+        [0.5, 0.2],
+        [0.3, 0.45],
+        [0.5, 0.72],
+        [0.75, 0.9],
+      ];
+      application.on('update', () => {
+        const view = xr.views.list[0];
+        if (!xr.active || !xr.views.availableDepth || !view) return;
+        app.depth = {
+          usage: xr.views.depthUsage,
+          format: xr.views.depthFormat,
+          views: xr.views.list.length,
+          width: view.textureDepth ? view.textureDepth.width : 0,
+          height: view.textureDepth ? view.textureDepth.height : 0,
+          valueToMeters: view.depthValueToMeters,
+          near: view.depthNear,
+          far: view.depthFar,
+          points,
+          metres: points.map(([u, v]) => view.getDepth(u, v)),
+        };
+      });
+
+      // ?depth=gpu: the depth is a texture. The shader of the manual's depth sensing page draws
+      // it as shades of grey on a plane that covers the view: black at the camera, white at 4 m
+      // and beyond. Where the view says that the values are those of a depth buffer (depthNear
+      // is not null), the shader turns them into metres first, by the formula of the API
+      // reference.
+      if (ar && depthAsTexture) {
+        const vertexGLSL = /* glsl */ `
+          attribute vec3 aPosition;
+          uniform mat4 matrix_model;
+          uniform mat4 matrix_viewProjection;
+          void main(void) {
+              gl_Position = matrix_viewProjection * matrix_model * vec4(aPosition, 1.0);
+          }
+        `;
+        const fragmentGLSL = /* glsl */ `
+          uniform vec4 screen_size;
+          uniform mat4 matrix_depth_uv;
+          uniform float depth_raw_to_meters;
+          uniform float depth_near;
+          uniform float depth_far;
+
+          #ifdef XRDEPTH_ARRAY
+              uniform int view_index;
+              uniform highp sampler2DArray depthMap;
+          #else
+              uniform sampler2D depthMap;
+          #endif
+
+          void main(void) {
+              vec2 uvScreen = gl_FragCoord.xy * screen_size.zw;
+
+              #ifdef XRDEPTH_ARRAY
+                  // Both eyes share the render target, side by side
+                  uvScreen = uvScreen * vec2(2.0, 1.0) - vec2(view_index, 0.0);
+                  vec3 uv = vec3((matrix_depth_uv * vec4(uvScreen, 0.0, 1.0)).xy, view_index);
+              #else
+                  vec2 uv = (matrix_depth_uv * vec4(uvScreen.x, 1.0 - uvScreen.y, 0.0, 1.0)).xy;
+              #endif
+
+              #ifdef XRDEPTH_FLOAT
+                  float depth = texture2D(depthMap, uv).r;
+              #else
+                  vec2 packed = texture2D(depthMap, uv).ra;
+                  float depth = dot(packed, vec2(255.0, 256.0 * 255.0));
+              #endif
+
+              #ifdef XRDEPTH_BUFFER
+                  depth = depth_near * depth_far / (depth_far - depth * (depth_far - depth_near));
+              #else
+                  depth = depth * depth_raw_to_meters;
+              #endif
+
+              // Black at the camera, white at 4 meters and beyond
+              depth = min(depth / 4.0, 1.0);
+              gl_FragColor = vec4(depth, depth, depth, 1.0);
+          }
+        `;
+
+        const material = new pc.ShaderMaterial();
+        const plane = new pc.Entity('depth view');
+        plane.addComponent('render', { type: 'plane', material });
+        plane.setLocalPosition(0, 0, -1);
+        plane.setLocalEulerAngles(90, 0, 0);
+        plane.setLocalScale(4, 1, 4);
+        plane.enabled = false;
+        camera.addChild(plane);
+
+        application.on('update', () => {
+          const view = xr.views.list[0];
+          if (!xr.views.availableDepth || !view?.textureDepth || view.textureDepth.width <= 4) {
+            plane.enabled = false;
+            return;
+          }
+          if (!material.shaderDesc) {
+            // Compile the shader for this session's texture type and data format
+            material.setDefine('XRDEPTH_ARRAY', xr.views.list.length > 1);
+            material.setDefine('XRDEPTH_FLOAT', xr.views.depthPixelFormat === pc.PIXELFORMAT_R32F);
+            material.setDefine('XRDEPTH_BUFFER', view.depthNear !== null);
+            material.shaderDesc = {
+              uniqueName: 'DepthView',
+              vertexGLSL,
+              fragmentGLSL,
+              attributes: { aPosition: pc.SEMANTIC_POSITION },
+            };
+            material.update();
+          }
+          material.setParameter('depthMap', view.textureDepth);
+          material.setParameter('matrix_depth_uv', view.depthUvMatrix.data);
+          material.setParameter('depth_raw_to_meters', view.depthValueToMeters);
+          material.setParameter('depth_near', view.depthNear ?? 0);
+          // A depth with no far plane is given one too far away to matter.
+          material.setParameter('depth_far', Math.min(view.depthFar ?? 0, 1e6));
+          plane.enabled = true;
+        });
+      }
+    </script>
+  </body>
+</html>

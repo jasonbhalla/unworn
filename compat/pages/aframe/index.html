@@ -1,0 +1,173 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>A-Frame on the simulated headset</title>
+    <!--
+      An A-Frame scene written the way A-Frame's documentation describes, with nothing of Unworn
+      in it: primitives in <a-scene>, A-Frame's own "enter VR" and "enter AR" buttons, a laser
+      pointer on each controller (laser-controls), a cursor that follows the session's select
+      events (rayOrigin: xrselect), a box that answers a click, and the ar-hit-test component.
+      What A-Frame tells the page is kept in window.app, for a test to read.
+
+      The library is read from this folder's node_modules (see ../../serve.mjs).
+    -->
+    <script src="/vendor/aframe/aframe-v1.8.0.min.js"></script>
+    <script>
+      const app = (window.app = {
+        entered: [],
+        exited: 0,
+        controllers: [],
+        clicks: [],
+        hovers: 0,
+        triggers: [],
+        squeezes: [],
+        thumbstick: null,
+        hitTest: { started: 0, achieved: 0, selected: [] },
+      });
+
+      // A click from a cursor: change colour, and say which cursor and where its ray met the box.
+      AFRAME.registerComponent('clickable', {
+        init() {
+          const el = this.el;
+          el.addEventListener('click', (event) => {
+            const point = event.detail.intersection?.point;
+            app.clicks.push({
+              target: el.id,
+              by: event.detail.cursorEl?.id ?? null,
+              point: point ? [point.x, point.y, point.z] : null,
+            });
+            el.setAttribute('color', app.clicks.length % 2 ? '#ffff00' : '#ff0000');
+          });
+          el.addEventListener('mouseenter', () => app.hovers++);
+        },
+      });
+
+      // What a controller entity hears from A-Frame's controller components.
+      AFRAME.registerComponent('report-controller', {
+        init() {
+          const el = this.el;
+          el.addEventListener('controllerconnected', (event) =>
+            app.controllers.push({ hand: el.id, name: event.detail.name }),
+          );
+          el.addEventListener('triggerdown', () => app.triggers.push(el.id));
+          el.addEventListener('squeezedown', () => app.squeezes.push(el.id));
+          el.addEventListener('thumbstickmoved', (event) => {
+            app.thumbstick = { hand: el.id, x: event.detail.x, y: event.detail.y };
+          });
+        },
+      });
+
+      // What the scene says about its session and its hit test.
+      AFRAME.registerComponent('report-scene', {
+        init() {
+          const scene = this.el;
+          scene.addEventListener('enter-vr', () => {
+            const session = scene.renderer.xr.getSession();
+            app.entered.push({
+              ar: scene.is('ar-mode'),
+              vr: scene.is('vr-mode'),
+              features: session ? [...(session.enabledFeatures ?? [])] : null,
+            });
+          });
+          scene.addEventListener('exit-vr', () => app.exited++);
+          scene.addEventListener('ar-hit-test-start', () => app.hitTest.started++);
+          scene.addEventListener('ar-hit-test-achieved', () => app.hitTest.achieved++);
+          scene.addEventListener('ar-hit-test-select', (event) => {
+            const p = event.detail.position;
+            app.hitTest.selected.push([p.x, p.y, p.z]);
+          });
+        },
+      });
+    </script>
+  </head>
+  <body>
+    <a-scene
+      report-scene
+      xr-mode-ui="XRMode: xr"
+      webxr="optionalFeatures: hit-test, bounded-floor"
+      ar-hit-test="target: #placed"
+      cursor__xrselect="rayOrigin: xrselect"
+      raycaster="objects: .clickable"
+    >
+      <!-- The wearer: A-Frame moves the camera with the headset, and each hand with its controller. -->
+      <a-entity id="rig">
+        <a-entity id="camera" camera look-controls wasd-controls position="0 1.6 0"></a-entity>
+        <a-entity
+          id="left"
+          report-controller
+          laser-controls="hand: left"
+          raycaster="objects: .clickable; far: 10"
+        ></a-entity>
+        <a-entity
+          id="right"
+          report-controller
+          laser-controls="hand: right"
+          raycaster="objects: .clickable; far: 10"
+        ></a-entity>
+      </a-entity>
+
+      <!-- Flat colours, so that a test can tell the boxes apart by their pixels. -->
+      <a-box
+        id="target"
+        class="clickable"
+        clickable
+        position="0 1.3 -1.5"
+        width="0.3"
+        height="0.3"
+        depth="0.3"
+        color="#ff0000"
+        material="shader: flat"
+      ></a-box>
+      <a-box
+        id="left-box"
+        position="-1.5 1.3 0"
+        width="0.3"
+        height="0.3"
+        depth="0.3"
+        color="#00ff00"
+        material="shader: flat"
+      ></a-box>
+      <a-box
+        id="right-box"
+        position="1.5 1.3 0"
+        width="0.3"
+        height="0.3"
+        depth="0.3"
+        color="#0000ff"
+        material="shader: flat"
+      ></a-box>
+      <!-- A post one metre tall that stands on the floor, a metre and a half ahead and to the right. -->
+      <a-cylinder
+        id="post"
+        position="0.6 0.5 -1.5"
+        radius="0.03"
+        height="1"
+        color="#ffffff"
+        material="shader: flat"
+      ></a-cylinder>
+
+      <!-- What the hit test places: a magenta disc that lies on the surface it found. -->
+      <a-entity id="placed" visible="false">
+        <a-cylinder
+          radius="0.12"
+          height="0.02"
+          position="0 0.01 0"
+          color="#ff00ff"
+          material="shader: flat"
+        ></a-cylinder>
+      </a-entity>
+
+      <!-- A room of its own for VR; in AR the real room is seen instead. -->
+      <a-plane
+        hide-on-enter-ar
+        rotation="-90 0 0"
+        width="8"
+        height="8"
+        color="#39424e"
+        material="shader: flat"
+      ></a-plane>
+      <a-sky hide-on-enter-ar color="#10151c"></a-sky>
+    </a-scene>
+  </body>
+</html>

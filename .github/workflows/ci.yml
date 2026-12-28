@@ -39,3 +39,25 @@ jobs:
       - run: npm ci
       # Uses the Chrome that the runner image has installed; nothing is downloaded.
       - run: npm run test:browser
+
+  compat:
+    name: A-Frame, Babylon.js and PlayCanvas pages on the simulated headset
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            compat/package-lock.json
+      - run: npm ci
+      - run: npm run build:lib
+      # The libraries the pages are written with, in a package of their own.
+      - run: npm ci
+        working-directory: compat
+      # Uses the Chrome that the runner image has installed; the pages load nothing from the network.
+      - run: npm test
+        working-directory: compat

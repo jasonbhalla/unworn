@@ -572,7 +572,7 @@ describe('a depth-buffer texture', () => {
       const texture = textureOf(info);
       expect(texture.internalFormat).toBe(GL.R32F);
       expect(texture.pixels).toBeInstanceOf(Float32Array);
-      expect(info.rawValueToMeters).toBe(0);
+      expect(info.rawValueToMeters).toBe(1);
     });
     expect(gpu.gl.errors).toEqual([]);
   });
@@ -609,7 +609,7 @@ describe('a depth-buffer texture', () => {
     expect(gpu.runtime.depthCalls).toEqual([0, 1]);
   });
 
-  it('says how to read it: flipped rows, the clip distances, and no linear factor', async () => {
+  it('says how to read it as renderers do: no transform, the clip distances, a factor of 1', async () => {
     const gpu = await startGPU({ support });
     gpu.runtime.depthImages = [gradient(), gradient()];
     withViews(gpu, (views) => {
@@ -617,11 +617,16 @@ describe('a depth-buffer texture', () => {
       expect(info.isValid).toBe(true);
       expect(info.depthNear).toBe(0.1);
       expect(info.depthFar).toBe(1000);
-      expect(info.rawValueToMeters).toBe(0);
+      // A texel times the factor is still the depth-buffer value: a shader that applies the
+      // factor and then compares with gl_FragCoord.z compares like with like.
+      expect(info.rawValueToMeters).toBe(1);
       expect(info.projectionMatrix).toBe(views[0].projectionMatrix);
+      // The rows are bottom-up, and the transform is the identity all the same: a renderer
+      // gives it the fragment's position counted from the bottom of the view, which is already
+      // where to sample.
       const [u, v] = apply(info.normDepthBufferFromNormView.matrix, [0.25, 0.1, 0, 1]);
       expect(u).toBeCloseTo(0.25, 9);
-      expect(v).toBeCloseTo(0.9, 9);
+      expect(v).toBeCloseTo(0.1, 9);
       // Undoing the projection gives the distance back.
       const values = textureOf(info).pixels as Float32Array;
       const { depthNear: near, depthFar: far } = info;

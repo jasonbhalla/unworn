@@ -151,8 +151,12 @@ controller poses come from the simulator's knowledge of the room and the hands (
 until the headset maps the room and tracks its controllers itself). Not offered yet: hand tracking,
 anchors, planes, layers.
 
-Checked so far with three.js r188 and a page written straight against WebXR and WebGL, in Chrome.
-A-Frame, Babylon.js and `<model-viewer>` have not been tried yet: reports and fixes are welcome.
+Checked with three.js r188, A-Frame 1.8.0, Babylon.js 9.40.0, PlayCanvas 2.25.0 and a page
+written straight against WebXR and WebGL, in Chrome. A page written with each of the three
+libraries is run by tests in [`compat/`](compat/README.md), in VR and in AR; its README lists what
+does not work with each (A-Frame's `laser-controls`, and in AR a canvas created without an alpha
+channel). `<model-viewer>` and @react-three/xr have not been tried yet: reports and fixes are
+welcome.
 Unworn is not on npm or a CDN yet: `npm install github:jasonbhalla/unworn` installs it from this
 repository.
 [docs/webxr.md](docs/webxr.md) lists every interface and feature, what is not implemented, and
@@ -311,8 +315,10 @@ once, when tracking starts, so that the demo's content has a place to be.
       still at rest and comes back to the same place (in progress), tests on recorded data sets.
 - [ ] **WebXR device.** Done: the WebXR Device API with the gamepad, augmented-reality, hit-test
       and hand-input modules, written from the specifications; the headset as its device; a
-      three.js example; a single file to load with one script tag. To come: checks against A-Frame,
-      Babylon.js and the Immersive Web samples, hand input from the headset, anchors and planes.
+      three.js example; a single file to load with one script tag; checked with A-Frame,
+      Babylon.js and PlayCanvas ([`compat/`](compat/README.md)). To come: a layer framebuffer with
+      an alpha channel of its own, checks against `<model-viewer>` and the Immersive Web samples,
+      hand input from the headset, anchors and planes.
 - [ ] **Automation.** Done: commands that move the head and hands, walk through the room and read
       back what was shown, as a command-line tool, an MCP server, a library for Node test suites
       and a page interface, driving headless Chrome with reproducible time; aiming a controller at

@@ -51,7 +51,7 @@ export interface XRWebGLContextLike {
   readonly drawingBufferWidth?: number;
   readonly drawingBufferHeight?: number;
   isContextLost?(): boolean;
-  getContextAttributes?(): { antialias?: boolean; xrCompatible?: boolean } | null;
+  getContextAttributes?(): { antialias?: boolean; alpha?: boolean; xrCompatible?: boolean } | null;
 }
 
 // WebGL constants, by the names the WebGL 1 and 2 specifications give them. Each is typed by its
@@ -115,6 +115,33 @@ export function markXRCompatible(context: object): void {
 /** Whether a context was made XR compatible, by `makeXRCompatible()` or at creation. */
 export function isXRCompatible(context: XRWebGLContextLike): boolean {
   return compatibleContexts.has(context) || context.getContextAttributes?.()?.xrCompatible === true;
+}
+
+const warnedOpaque = new WeakSet<object>();
+
+/**
+ * WebXR Device API, "XRWebGLLayerInit": a layer made with `alpha` (the default) has a framebuffer
+ * with an alpha channel, whatever the canvas has. Here the framebuffer is the canvas, so on a
+ * canvas made with `alpha: false` nothing the page leaves clear is see-through, and in a session
+ * whose blend mode is `'alpha-blend'` the real world is hidden where a browser would show it.
+ * The page is told so in the console, once for each context.
+ */
+function warnIfCanvasHidesTheWorld(
+  session: SessionState,
+  context: XRWebGLContextLike,
+  init: XRWebGLLayerInit,
+): void {
+  if (init.alpha !== undefined && !init.alpha) return;
+  if (context.getContextAttributes?.()?.alpha !== false) return;
+  const blend = session.runtime.environmentBlendMode(session.mode as XRImmersiveSessionMode);
+  if (blend !== 'alpha-blend' || warnedOpaque.has(context)) return;
+  warnedOpaque.add(context);
+  console.warn(
+    'Unworn: this XRWebGLLayer draws into a canvas whose WebGL context was created with ' +
+      'alpha: false, so the real world is hidden behind it here. In a browser the layer has an ' +
+      'alpha channel of its own. Create the context with alpha: true to see the room on the ' +
+      'simulated headset.',
+  );
 }
 
 /** The base of everything a session can display. */
@@ -200,7 +227,10 @@ export class XRWebGLLayer extends XRLayer {
       scale: Math.min(MAX_FRAMEBUFFER_SCALE, Math.max(MIN_FRAMEBUFFER_SCALE, requestedScale)),
       viewports: [],
     };
-    if (sessionState.immersive) fitLayerCanvas(this);
+    if (sessionState.immersive) {
+      fitLayerCanvas(this);
+      warnIfCanvasHidesTheWorld(sessionState, context, init);
+    }
   }
 
   /** Whether the framebuffer is antialiased. */

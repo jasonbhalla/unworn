@@ -1,0 +1,20 @@
+{
+  "name": "unworn-compat",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Pages built with the libraries people write WebXR apps with, and tests that run them on the simulated headset.",
+  "license": "MIT",
+  "type": "module",
+  "scripts": {
+    "serve": "node serve.mjs",
+    "test": "vitest run --config vitest.config.ts"
+  },
+  "dependencies": {
+    "aframe": "1.8.0",
+    "babylonjs": "9.40.0",
+    "playcanvas": "2.25.0"
+  },
+  "overrides": {
+    "three-bmfont-text": "npm:three-bmfont-text@3.0.1"
+  }
+}

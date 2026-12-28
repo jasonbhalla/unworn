@@ -21,8 +21,9 @@ You do not need a headset. Everything runs in a browser and in Node.
   build the same thing.
 - **Test your own WebXR app against it** and report where Unworn behaves differently from a real
   device. [docs/driving.md](docs/driving.md) shows how to open a page on the simulated headset
-  from a shell; reports from A-Frame, Babylon.js and `<model-viewer>` pages, and from Linux and
-  Windows, are especially useful, since those have not been tried yet.
+  from a shell; reports from `<model-viewer>` and @react-three/xr pages, and from Linux and
+  Windows, are especially useful, since those have not been tried yet. A library that is not in
+  [`compat/`](compat/README.md) yet can be added there with a page and a test.
 
 ## Getting set up
 
