@@ -466,6 +466,17 @@ export class HeadsetView {
         headFromEye: eye.headFromEye,
         fov: eye.lensFov,
         contentTime: h.nowNs / 1e9,
+        // With a real tracker: where it believes the head is, and the points it follows.
+        estimatedWorldFromHead:
+          !h.tracker.standIn && h.tracker.tracking !== false
+            ? pose.compose(h.tracker.worldFromLocal, h.tracker.poseAt(h.nowNs, false))
+            : undefined,
+        followed: h.sensors
+          ? {
+              positions: h.sensors.frontEnd.landmarks.positions,
+              indices: h.sensors.frontEnd.followed.keys(),
+            }
+          : undefined,
       },
       this.orbit,
       Math.max(2, Math.round(viewport.width)),

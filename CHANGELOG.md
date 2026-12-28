@@ -48,6 +48,9 @@ versions will follow [Semantic Versioning](https://semver.org/) once there is a 
   cameras would see them (together `TrackingSensors`, the simulator's side), and `VioHeadTracker`,
   which is handed their output, feeds the filter and answers the runtime's pose queries. `Headset.trackingError` measures it against the truth. Until the tracker has
   started, app frames are not shown and a WebXR page gets no viewer pose.
+- In the explorer, a Head tracking menu (`?tracker=vio`) that runs the headset's own tracker: the
+  points its cameras follow as a thumbnail and as marks in the view from outside, where it believes
+  the head is, and its error against the truth.
 - A simulated inertial sensor with white noise and bias random walk, and pinhole
   (radial-tangential) and fisheye (Kannala–Brandt) camera models.
 - Device profiles: a mixed-reality headset, a virtual-reality headset and see-through glasses.

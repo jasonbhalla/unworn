@@ -309,6 +309,30 @@ button[aria-pressed='true'] {
   padding-top: 12px;
 }
 
+.tracker {
+  border-top: 1px solid var(--line);
+  padding-top: 12px;
+  display: grid;
+  gap: 8px;
+}
+
+.tracker .select {
+  display: grid;
+  gap: 6px;
+  color: var(--text);
+  font-weight: 600;
+}
+
+.tracker select {
+  font-weight: 400;
+  width: 100%;
+}
+
+canvas.thumb {
+  display: block;
+  background: #05070a;
+}
+
 .note strong {
   color: var(--text);
   font-weight: 600;

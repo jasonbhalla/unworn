@@ -45,7 +45,9 @@ try {
 }
 
 const world = createLivingRoom();
-const headset = new Headset({ profile, world });
+// `?tracker=vio` runs the headset's own head tracker in place of the perfect stand-in.
+const tracking = params.get('tracker') === 'vio' ? 'vio' : 'stand-in';
+const headset = new Headset({ profile, world, tracking });
 const view = new HeadsetView(gl, headset);
 const autopilot = new Autopilot(headset.wearer, {
   object: [headset.probe[0], headset.probe[1], headset.probe[2]],
@@ -194,17 +196,19 @@ function buildControls(): void {
     location.search = next.toString();
   });
 
-  const note = $('tracker-note');
-  if (headset.tracker.standIn) {
-    const strong = document.createElement('strong');
-    strong.textContent = 'Head tracking is a stand-in for now. ';
-    note.append(
-      strong,
-      'It reads the simulator’s true head pose, so what you see here is the display path on its own. The real tracker, working from cameras and an inertial sensor, is being built.',
-    );
-  } else {
-    note.hidden = true;
-  }
+  const tracker = $<HTMLSelectElement>('tracker');
+  tracker.value = tracking;
+  tracker.addEventListener('change', () => {
+    const next = new URLSearchParams(location.search);
+    if (tracker.value === 'vio') next.set('tracker', 'vio');
+    else next.delete('tracker');
+    location.search = next.toString();
+  });
+  $('tracker-note').textContent = headset.tracker.standIn
+    ? 'A stand-in: it reads the simulator’s true head pose, which no device can. What you see is the display path on its own.'
+    : 'The headset finds its own way, from an inertial sensor and two tracking cameras, and its error is in the picture. One stand-in remains: the points the cameras follow are projected from the room, not yet found in camera images.';
+  $('row-tracker').hidden = headset.tracker.standIn;
+  $('stage-features').hidden = headset.sensors === null;
 
   // Parts of the page that do not apply to this device.
   const passthrough = profile.seeThrough === 'passthrough';
@@ -361,6 +365,12 @@ function updateMeters(now: number): void {
   if (now - lastText < 150) return;
   lastText = now;
   const timing = headset.timing;
+  if (!headset.tracker.standIn) {
+    const e = headset.trackingError;
+    $('tracker-error').textContent = e.tracking
+      ? `${e.positionMm.toFixed(e.positionMm < 10 ? 1 : 0)} mm, ${e.orientationDeg.toFixed(2)}°`
+      : 'starting';
+  }
   $('meter-registration').dataset.level = lv;
   $('reg-value').textContent = angle(reg.meanArcmin);
   $('reg-mm').textContent =
@@ -468,6 +478,63 @@ function draw(): void {
   drawIn(slotPanel, panelAspect, (v) => view.drawPanel('left', v));
 }
 
+// What the left tracking camera follows: a dot for each point, with the path it has taken.
+const featureCanvas = $<HTMLCanvasElement>('features');
+const featureTrails = new Map<number, number[]>();
+let featuresDrawnNs = -1;
+
+function drawFeatures(): void {
+  const exposure = headset.sensors?.lastExposure;
+  if (!exposure || exposure.tNs === featuresDrawnNs) return;
+  featuresDrawnNs = exposure.tNs;
+  const context = featureCanvas.getContext('2d');
+  if (!context) return;
+  const camera = headset.sensors!.calibration.cameras[0].model;
+  const size = featureCanvas.width;
+  const scale = size / camera.width;
+  const top = (size - camera.height * scale) / 2;
+
+  const seen = new Set<number>();
+  const both = new Set<number>();
+  for (const o of exposure.observations) {
+    if (o.camera !== 0) {
+      both.add(o.id);
+      continue;
+    }
+    seen.add(o.id);
+    let trail = featureTrails.get(o.id);
+    if (!trail) featureTrails.set(o.id, (trail = []));
+    trail.push(o.u * scale, top + o.v * scale);
+    if (trail.length > 16) trail.splice(0, 2);
+  }
+  for (const id of featureTrails.keys()) if (!seen.has(id)) featureTrails.delete(id);
+
+  context.fillStyle = '#05070a';
+  context.fillRect(0, 0, size, size);
+  context.fillStyle = '#0d1218';
+  context.fillRect(0, top, size, camera.height * scale);
+  context.lineWidth = 1;
+  for (const [id, trail] of featureTrails) {
+    // Green: seen by both cameras, so its distance is known at once. Amber: by this one only.
+    const color = both.has(id) ? '#8dff73' : '#f5b942';
+    const n = trail.length;
+    if (n >= 4) {
+      context.strokeStyle = color;
+      context.globalAlpha = 0.55;
+      context.beginPath();
+      context.moveTo(trail[0], trail[1]);
+      for (let i = 2; i < n; i += 2) context.lineTo(trail[i], trail[i + 1]);
+      context.stroke();
+    }
+    context.globalAlpha = 1;
+    context.fillStyle = color;
+    context.fillRect(trail[n - 2] - 1.5, trail[n - 1] - 1.5, 3, 3);
+  }
+  $('features-note').textContent =
+    `${seen.size} points followed from frame to frame. Green ones are seen by both cameras.`;
+}
+
+let trackerStarted = true;
 let last = performance.now();
 function frame(now: number): void {
   // A long pause (a hidden tab, a slow frame) is not replayed: time simply moves on from here.
@@ -481,10 +548,19 @@ function frame(now: number): void {
     right += WALK_KEYS[key][1];
   }
   headset.wearer.setWalk(forward, right);
-  autopilot.update();
+  // A tracker that has not started needs the head still: the scripted motion waits for it.
+  const started = headset.tracker.tracking !== false;
+  if (started) autopilot.update();
+  if (started !== trackerStarted) {
+    trackerStarted = started;
+    const message = $('stage-message');
+    message.textContent = 'The tracker is starting: it needs the head still for a moment.';
+    message.hidden = started;
+  }
   headset.advance(Math.round(elapsedMs * speed * NS_PER_MS));
 
   draw();
+  drawFeatures();
   updateMeters(now);
   requestAnimationFrame(frame);
 }

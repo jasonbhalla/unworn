@@ -55,6 +55,8 @@ export interface OutsideScene {
   hands: { name: Handedness; worldFromGrip: Pose; worldFromRay: Pose; ray: boolean }[];
   /** Where the headset believes the head is, if that is worth drawing as well. */
   estimatedWorldFromHead?: Pose;
+  /** Points in the room that the head tracker is following: world positions, three numbers each. */
+  followed?: { positions: ArrayLike<number>; indices: Iterable<number> };
   /** The left eye's pose in the head, and what it sees through the lens. */
   headFromEye: Pose;
   fov: FovTangents;
@@ -68,6 +70,10 @@ const TRAIL_LENGTH = 120;
 const FRUSTUM: Rgba = [0.35, 0.88, 0.83, 0.9];
 const FRUSTUM_FAR: Rgba = [0.35, 0.88, 0.83, 0.0];
 const TRAIL: Rgba = [1.0, 0.78, 0.3, 0.9];
+const BELIEVED: Rgba = [1.0, 0.45, 0.75, 0.95];
+const BELIEVED_FAR: Rgba = [1.0, 0.45, 0.75, 0.0];
+const FOLLOWED: Rgba = [0.55, 1.0, 0.45, 0.95];
+const FOLLOWED_SIZE = 0.04;
 const RAY: Rgba = [1.0, 1.0, 1.0, 0.85];
 const RAY_FAR: Rgba = [1.0, 1.0, 1.0, 0.0];
 const Y_AXIS = [0, 1, 0];
@@ -218,6 +224,28 @@ export class OutsideView {
       return pose.transformPoint(worldFromEye, [(x / n) * reach, (y / n) * reach, -reach / n]);
     });
     for (const c of corners) lines.segment(worldFromEye.p, c, FRUSTUM, FRUSTUM_FAR);
+    if (scene.estimatedWorldFromHead) {
+      // The same field of view from where the headset believes the head is.
+      const believedFromEye = pose.compose(scene.estimatedWorldFromHead, scene.headFromEye);
+      for (const c of corners) {
+        const inEye = pose.inverseTransformPoint(worldFromEye, c);
+        const far = pose.transformPoint(believedFromEye, inEye);
+        lines.segment(believedFromEye.p, far, BELIEVED, BELIEVED_FAR);
+      }
+    }
+    if (scene.followed) {
+      // A small cross at each point the tracker follows.
+      const p = scene.followed.positions;
+      const s = FOLLOWED_SIZE;
+      for (const i of scene.followed.indices) {
+        const x = p[i * 3],
+          y = p[i * 3 + 1],
+          z = p[i * 3 + 2];
+        lines.segment([x - s, y, z], [x + s, y, z], FOLLOWED);
+        lines.segment([x, y - s, z], [x, y + s, z], FOLLOWED);
+        lines.segment([x, y, z - s], [x, y, z + s], FOLLOWED);
+      }
+    }
     for (const hand of scene.hands) {
       if (!hand.ray) continue;
       const origin = hand.worldFromRay.p;

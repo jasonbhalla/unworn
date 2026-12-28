@@ -8,8 +8,9 @@
 > and its effect measured), and a WebXR device, so that an unmodified WebXR app runs on the
 > simulated headset. The headset's own head tracker runs too, from a simulated inertial sensor and
 > tracking cameras, with one stand-in left: the camera features are projected from the room, not yet
-> found in rendered images. The explorer still shows the simulator's true head pose by default. See
-> [what works today](#what-works-today) and the [roadmap](#roadmap).
+> found in rendered images. The explorer starts with perfect tracking (the simulator's true head
+> pose) and has a menu to switch to the real tracker. See [what works today](#what-works-today) and
+> the [roadmap](#roadmap).
 
 ## The idea
 
@@ -39,7 +40,9 @@ the picture, and the numbers on the right, come apart. The buttons under the vie
 head and slow time down to a twentieth, and the menu at the top changes the device: a mixed-reality
 headset, a virtual-reality headset or see-through glasses. The small picture in the corner shows the
 room from outside, with the wearer in it: click it to swap the two views, then drag to move the
-camera.
+camera. The Head tracking menu swaps perfect tracking for the headset's own tracker: a thumbnail
+then shows the points its cameras follow, the view from outside marks them in the room, and the
+tracker's error appears in the picture and in the numbers beside it.
 
 For scripts, the headset is on `window.headset` in the page, for example
 `headset.switches.videoReprojection = false` and `headset.registration`.
@@ -139,8 +142,8 @@ thrown out. On a 60-frame stereo sequence of rendered images the positions it re
 and without it, and what it cannot do; so far it has been measured on rendered views of textured
 planes only.
 
-**In the headset.** `new Headset({ tracking: 'vio' })` runs the filter as the headset's head
-tracker ([`src/headset/vio-tracker.ts`](src/headset/vio-tracker.ts)). An inertial sensor rides on
+**In the headset.** `new Headset({ tracking: 'vio' })`, or the Head tracking menu in the explorer
+(`?tracker=vio`), runs the filter as the headset's head tracker ([`src/headset/vio-tracker.ts`](src/headset/vio-tracker.ts)). An inertial sensor rides on
 the wearer's head and reports what a real one would, 1000 times a second, with its noise and
 biases; a stereo pair of tracking cameras exposes 30 times a second, and what they follow reaches
 the filter 15 ms later. The tracker needs the head still for half a second to start, shows no
@@ -171,8 +174,9 @@ once, when tracking starts, so that the demo's content has a place to be.
 - [ ] **Depth-based reprojection.** Correct the camera video for the head's change of position
       and for cameras that are not at the eyes.
 - [ ] **Explorer.** Done: switches for every stage, live measurements, scripted head motion, slow
-      motion, three devices, the room seen from outside with the wearer and their hands in it. To
-      come: a timeline of each frame's journey, both eyes side by side.
+      motion, three devices, the room seen from outside with the wearer and their hands in it, a
+      choice between perfect tracking and the headset's own tracker with what it follows. To come:
+      a timeline of each frame's journey, both eyes side by side.
 - [ ] **Sensors.** Done: an inertial sensor on the wearer's head with white noise and wandering
       bias; pinhole and fisheye camera models; tracking cameras described in each device profile;
       ray casting against the room. To come: tracking camera images rendered from the room, with
@@ -180,9 +184,8 @@ once, when tracking starts, so that the demo's content has a place to be.
 - [ ] **Head tracking.** Done: the visual-inertial odometry filter; finding and following features
       in camera images, measured on rendered images; the filter running inside the headset on its
       simulated sensors, with camera features projected from the room. To come: the feature tracker
-      working on the headset's own camera images, the tracker in the explorer, landmarks kept in a
-      map so that the head holds still at rest and comes back to the same place (in progress),
-      tests on recorded data sets.
+      working on the headset's own camera images, landmarks kept in a map so that the head holds
+      still at rest and comes back to the same place (in progress), tests on recorded data sets.
 - [ ] **WebXR device.** Done: the WebXR Device API with the gamepad, augmented-reality, hit-test
       and hand-input modules, written from the specifications; the headset as its device; a
       three.js example. To come: a single file to load with one script tag, checks against A-Frame,

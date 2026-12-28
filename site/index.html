@@ -60,7 +60,16 @@
           <button id="all-off" type="button">Switch everything off</button>
           <button id="reset" type="button">Reset</button>
         </div>
-        <p id="tracker-note" class="note"></p>
+        <div class="tracker">
+          <label class="select" for="tracker">
+            <span>Head tracking</span>
+            <select id="tracker">
+              <option value="stand-in">Perfect: the true pose</option>
+              <option value="vio">The headset's own tracker</option>
+            </select>
+          </label>
+          <p id="tracker-note" class="hint"></p>
+        </div>
       </section>
 
       <section id="stage-column" aria-label="The wearer's view">
@@ -109,6 +118,10 @@
           </p>
         </div>
         <dl class="numbers">
+          <div id="row-tracker" hidden>
+            <dt>Head tracker off by</dt>
+            <dd id="tracker-error">starting</dd>
+          </div>
           <div id="row-lag">
             <dt>Room off from reality</dt>
             <dd id="lag-value">0.0′</dd>
@@ -133,6 +146,19 @@
 
         <h2>Along the way</h2>
         <ol class="stages">
+          <li id="stage-features" hidden>
+            <canvas
+              class="thumb"
+              id="features"
+              width="208"
+              height="208"
+              aria-hidden="true"
+            ></canvas>
+            <div>
+              <h3>Tracking camera</h3>
+              <p id="features-note">The points the head tracker follows from frame to frame.</p>
+            </div>
+          </li>
           <li id="stage-video">
             <div class="slot thumb" id="slot-video"></div>
             <div>
