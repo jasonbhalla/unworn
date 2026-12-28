@@ -107,14 +107,22 @@ export function defaultSession(cwd: string): { name: string; folder: string } {
 
 /** The names of the sessions that have a background process listening now. */
 export async function runningSessions(): Promise<string[]> {
-  if (process.platform === 'win32') return [];
-  let files: string[] = [];
+  let names: string[];
   try {
-    files = readdirSync(sessionsFolder());
+    if (process.platform === 'win32') {
+      // Named pipes live in one list for the whole system: keep the ones that are this user's.
+      const prefix = `unworn-${userName()}-`;
+      names = readdirSync('\\\\.\\pipe\\')
+        .filter((pipe) => pipe.startsWith(prefix))
+        .map((pipe) => pipe.slice(prefix.length));
+    } else {
+      names = readdirSync(sessionsFolder())
+        .filter((file) => file.endsWith('.sock'))
+        .map((file) => file.slice(0, -'.sock'.length));
+    }
   } catch {
     return [];
   }
-  const names = files.filter((f) => f.endsWith('.sock')).map((f) => f.slice(0, -'.sock'.length));
   const running: string[] = [];
   for (const name of names.sort()) if (await isRunning(name)) running.push(name);
   return running;

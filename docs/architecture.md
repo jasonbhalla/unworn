@@ -30,27 +30,24 @@ of the display, or as fast as the machine can for a test. The same inputs give t
 the last bit, which is what makes the tests exact and a recorded run repeatable.
 
 ```mermaid
-flowchart LR
+flowchart TB
   subgraph sim["The simulator: truth (src/sim)"]
-    room[Room]
-    wearer[Wearer: head, hands]
-    sensors[Sensors: inertial, cameras, depth]
-    panel[Panel and lens]
+    world["Room and wearer (head, hands)"]
+    sensors["Sensors: inertial, tracking cameras, depth, see-through cameras"]
+    panel["Panel and lens"]
   end
   subgraph headset["The headset: estimate (src/headset, src/tracking)"]
-    tracker[Head tracker]
-    app[The app: a WebXR page or built-in content]
-    compositor[Compositor: prediction, reprojection, lens correction]
+    tracker["Head tracker"]
+    app["The app: a WebXR page, or built-in content"]
+    compositor["Compositor: prediction, reprojection, lens correction"]
   end
-  room --> sensors
-  wearer --> sensors
-  sensors -->|measurements, late and noisy| tracker
-  tracker -->|predicted pose| app
-  tracker -->|pose at display time| compositor
-  app -->|frame| compositor
-  sensors -->|camera video, depth| compositor
-  compositor --> panel
-  panel -->|what the eye sees| wearer
+  world --> sensors
+  sensors -->|"measurements, late and noisy"| tracker
+  tracker -->|"predicted pose"| app
+  app -->|"frame"| compositor
+  tracker -->|"pose at display time"| compositor
+  sensors -->|"camera video, depth"| compositor
+  compositor -->|"picture"| panel
 ```
 
 ## A frame, from the app to the eye
@@ -113,14 +110,14 @@ forwards to real hardware. The tests of `src/webxr/` use a small fake runtime
 ## How it is driven
 
 ```mermaid
-flowchart LR
-  shell[unworn command] --> daemon
-  mcp[MCP server] --> page
-  lib[Node library: HeadsetPage] --> page
-  daemon[Background process, one per project folder] --> page[HeadsetPage: cli/page.ts]
-  page -->|Chrome DevTools Protocol, over a pipe| chrome[Headless Chrome]
+flowchart TB
+  shell["unworn command"] --> daemon["Background process, one per project folder"]
+  daemon --> page["HeadsetPage (cli/page.ts)"]
+  mcp["MCP server"] --> page
+  lib["Node library"] --> page
+  page -->|"Chrome DevTools Protocol, over a pipe"| chrome["Headless Chrome"]
   chrome --> inpage["window.unworn.command() in the page"]
-  inpage --> commands["src/control/commands.ts"]
+  inpage --> commands["The list of commands (src/control/commands.ts)"]
 ```
 
 There is one list of commands (`src/control/commands.ts`): each has a name, a description, a

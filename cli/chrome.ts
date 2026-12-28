@@ -9,14 +9,14 @@ import { spawn, type ChildProcess } from 'node:child_process';
 import { existsSync, readdirSync } from 'node:fs';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
-import { delimiter, join } from 'node:path';
+import { join, posix, win32 } from 'node:path';
 import type { Readable, Writable } from 'node:stream';
 import { Cdp } from './cdp.js';
 
 type Env = Record<string, string | undefined>;
 
 /** Folders under `root` whose names start with `prefix`, newest name first. */
-function versions(root: string, prefix: string): string[] {
+function versions(root: string, prefix: string, join: typeof posix.join): string[] {
   try {
     return readdirSync(root)
       .filter((name) => name.startsWith(prefix))
@@ -33,6 +33,8 @@ export function chromeCandidates(
   platform: NodeJS.Platform = process.platform,
   home: string = homedir(),
 ): string[] {
+  // Paths are written the way of the system that is asked about, which a test may name.
+  const { join, delimiter } = platform === 'win32' ? win32 : posix;
   const found: string[] = [];
   for (const name of ['UNWORN_CHROME', 'CHROME_PATH', 'CHROME_BIN', 'PUPPETEER_EXECUTABLE_PATH']) {
     if (env[name]) found.push(env[name]);
@@ -60,7 +62,7 @@ export function chromeCandidates(
         join(base, 'Google Chrome Canary.app/Contents/MacOS/Google Chrome Canary'),
       );
     }
-    for (const dir of versions(playwright, 'chromium-')) {
+    for (const dir of versions(playwright, 'chromium-', join)) {
       for (const arch of ['chrome-mac-arm64', 'chrome-mac', 'chrome-mac-x64']) {
         testTools.push(
           join(dir, arch, 'Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing'),
@@ -68,7 +70,7 @@ export function chromeCandidates(
         );
       }
     }
-    for (const dir of versions(puppeteer, 'mac')) {
+    for (const dir of versions(puppeteer, 'mac', join)) {
       for (const arch of ['chrome-mac-arm64', 'chrome-mac-x64']) {
         testTools.push(
           join(dir, arch, 'Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing'),
@@ -86,10 +88,10 @@ export function chromeCandidates(
         join(root, 'Microsoft/Edge/Application/msedge.exe'),
       );
     }
-    for (const dir of versions(playwright, 'chromium-')) {
+    for (const dir of versions(playwright, 'chromium-', join)) {
       testTools.push(join(dir, 'chrome-win/chrome.exe'), join(dir, 'chrome-win64/chrome.exe'));
     }
-    for (const dir of versions(puppeteer, 'win')) {
+    for (const dir of versions(puppeteer, 'win', join)) {
       testTools.push(join(dir, 'chrome-win64/chrome.exe'), join(dir, 'chrome-win32/chrome.exe'));
     }
   } else {
@@ -104,10 +106,10 @@ export function chromeCandidates(
     const folders = (env.PATH ?? '').split(delimiter).filter(Boolean);
     for (const name of names) for (const folder of folders) found.push(join(folder, name));
     found.push('/opt/google/chrome/chrome', '/snap/bin/chromium');
-    for (const dir of versions(playwright, 'chromium-')) {
+    for (const dir of versions(playwright, 'chromium-', join)) {
       testTools.push(join(dir, 'chrome-linux/chrome'), join(dir, 'chrome-linux64/chrome'));
     }
-    for (const dir of versions(puppeteer, 'linux')) {
+    for (const dir of versions(puppeteer, 'linux', join)) {
       testTools.push(join(dir, 'chrome-linux64/chrome'), join(dir, 'chrome-linux/chrome'));
     }
   }

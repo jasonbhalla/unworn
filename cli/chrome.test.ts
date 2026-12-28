@@ -21,8 +21,20 @@ describe('chromeCandidates', () => {
 
   it('looks under Program Files on Windows', () => {
     const list = chromeCandidates({ PROGRAMFILES: 'C:\\Program Files' }, 'win32', 'C:\\Users\\u');
-    expect(list.some((path) => path.includes('Google') && path.endsWith('chrome.exe'))).toBe(true);
+    expect(list).toContain('C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe');
     expect(list.some((path) => path.endsWith('msedge.exe'))).toBe(true);
+  });
+
+  it('writes paths the way of the system it is asked about, whichever system it runs on', () => {
+    const windows = chromeCandidates(
+      { LOCALAPPDATA: 'C:\\Users\\u\\AppData\\Local' },
+      'win32',
+      'C:\\Users\\u',
+    );
+    expect(windows.every((path) => !path.includes('/'))).toBe(true);
+    const linux = chromeCandidates({ PATH: '/usr/bin:/snap/bin' }, 'linux', '/home/u');
+    expect(linux.every((path) => !path.includes('\\'))).toBe(true);
+    expect(linux).toContain('/snap/bin/chromium-browser');
   });
 });
 
