@@ -276,6 +276,8 @@ export function status(t: ControlTarget) {
         }
       : null,
     head: { ...headState(t), eyeHeight: round(h.wearer.stance.eyeHeight) },
+    // What of the room is in the middle of the wearer's view (see-through devices only).
+    gaze: gazeState(t),
     hands: { left: handState(t, 'left'), right: handState(t, 'right') },
     tracking: {
       tracker: h.tracker.name,
@@ -309,7 +311,8 @@ export function status(t: ControlTarget) {
       // False on a device that shows the wearer nothing of the room they stand in (virtual
       // reality): the room then only decides where they can walk, and is not the app's scene.
       seenByWearer: h.profile.seeThrough !== 'none',
-      // Named places in the room, in the same space as the head and the hands above.
+      space: appSpace(t),
+      // Named places in the room. The "room" command also lists its surfaces.
       anchors: Object.fromEntries(
         Object.entries(h.world.anchors).map(([name, p]) => [
           name,
@@ -320,8 +323,74 @@ export function status(t: ControlTarget) {
   };
 }
 
+/** The surfaces of the room that have names: flat rectangles (the floor, the walls, table tops). */
+function surfaceAt(t: ControlTarget, world: ArrayLike<number>): string | undefined {
+  for (const plane of t.headset.world.planes) {
+    const d = v3.sub(world, plane.center);
+    if (Math.abs(v3.dot(d, plane.normal)) > 0.01) continue;
+    const across = v3.dot(d, plane.right) / v3.dot(plane.right, plane.right);
+    const along = v3.dot(d, plane.up) / v3.dot(plane.up, plane.up);
+    if (Math.abs(across) <= 1 && Math.abs(along) <= 1) return plane.name;
+  }
+  return undefined;
+}
+
+/**
+ * What of the room is in the middle of the wearer's view: the nearest point of the room straight
+ * ahead of the head, how far it is, and the name of the surface if it has one. The truth, from
+ * the room's own geometry. Null on a device that shows its wearer nothing of the room, or when
+ * there is nothing ahead.
+ */
+function gazeState(t: ControlTarget) {
+  const h = t.headset;
+  if (h.profile.seeThrough === 'none') return null;
+  const head = h.wearer.kinematics.worldFromHead;
+  const forward = quat.rotate(head.q, [0, 0, -1]);
+  const distance = h.roomDistance(head.p, forward);
+  if (distance === null) return null;
+  const world = v3.addScaled(head.p, forward, distance);
+  const surface = surfaceAt(t, world);
+  return {
+    ...(surface ? { surface } : {}),
+    point: point(pose.inverseTransformPoint(worldFromApp(t), world)),
+    distance: round(distance),
+  };
+}
+
 function moved(t: ControlTarget, elapsedMs: number) {
-  return { elapsedMs, head: headState(t) };
+  const gaze = gazeState(t);
+  return { elapsedMs, head: headState(t), ...(gaze ? { gaze } : {}) };
+}
+
+/** The room the wearer stands in, in the space the page uses. */
+function roomState(t: ControlTarget) {
+  const h = t.headset;
+  const frame = pose.inverse(worldFromApp(t));
+  const turned = (v: ArrayLike<number>) => point(quat.rotate(frame.q, v));
+  return {
+    name: h.world.name,
+    // False on a device that shows the wearer nothing of the room they stand in (virtual
+    // reality): the room then only decides where they can walk, and is not the app's scene.
+    seenByWearer: h.profile.seeThrough !== 'none',
+    space: appSpace(t),
+    // Named places in the room.
+    anchors: Object.fromEntries(
+      Object.entries(h.world.anchors).map(([name, p]) => [
+        name,
+        point(pose.transformPoint(frame, p)),
+      ]),
+    ),
+    // The flat surfaces that have names. Each is the rectangle center ± right ± up, and faces
+    // along its normal.
+    surfaces: h.world.planes.map((plane) => ({
+      name: plane.name,
+      center: point(pose.transformPoint(frame, plane.center)),
+      normal: turned(plane.normal),
+      right: turned(plane.right),
+      up: turned(plane.up),
+    })),
+    height: round(h.world.height),
+  };
 }
 
 /** How far round from the way the wearer faces a point is, degrees, ignoring height. */
@@ -435,10 +504,19 @@ export const commands: readonly CommandDefinition[] = [
     name: 'status',
     summary: 'Read the state of the headset, the wearer and the session.',
     details:
-      'Returns the simulated time, the device, the XR session (mode and frame counts), where the head and the controllers are (in the room, and in the page\'s "local" space when there is a session), the head tracker\'s error, how far virtual content is from its mark, the timing of the display path, the stage switches and the room.',
+      "Returns the simulated time, the device, the XR session (mode and frame counts), where the head and the controllers are (in the page's WebXR coordinates when there is a session), what of the room is in the middle of the wearer's view (\"gaze\"), the head tracker's error, how far virtual content is from its mark, the timing of the display path, the stage switches and the room.",
     params: s.object({}),
     readOnly: true,
     run: (t) => status(t),
+  },
+  {
+    name: 'room',
+    summary: 'Describe the room the wearer stands in: its surfaces and named places.',
+    details:
+      'The simulated room is what a see-through device shows behind the page\'s content, and what its hit tests, planes and depth come from. Returns the named places ("anchors") and the flat surfaces that have names (the floor, the ceiling, the walls, table tops), each as a rectangle: center ± right ± up, facing along its normal. Everything is in the page\'s coordinates ("space" names them), so a surface\'s height can be compared with where the page put something. On a virtual-reality device the wearer sees nothing of this room: it only decides where they can walk.',
+    params: s.object({}),
+    readOnly: true,
+    run: (t) => roomState(t),
   },
   {
     name: 'wait',
@@ -501,6 +579,8 @@ export const commands: readonly CommandDefinition[] = [
   {
     name: 'look_at',
     summary: 'Turn the head to look at a point.',
+    details:
+      'The point ends in the middle of the wearer\'s view, to within the small movements of a head that is held still. The result says how far off the middle it ended ("target.offCentre", degrees) and, on a see-through device, what of the room is in the middle of the view ("gaze").',
     params: s.object(
       { target: s.numbers('The point to look at: [x, y, z] in metres.', 3), space: spaceParam },
       ['target'],
@@ -508,16 +588,36 @@ export const commands: readonly CommandDefinition[] = [
     async run(t, p) {
       const target = toWorld(t, p.target, p.space);
       const head = t.headset.wearer.kinematics.worldFromHead;
-      const to = v3.normalize(v3.sub(target, head.p));
-      const now = quat.rotate(head.q, [0, 0, -1]);
-      const angle = Math.acos(Math.max(-1, Math.min(1, v3.dot(to, now)))) / DEG;
-      const seconds = Math.max(0.4, angle / LOOK_SPEED + 0.25);
+      // The angle between the middle of the view and the target, degrees.
+      const off = () => {
+        const to = v3.normalize(v3.sub(target, head.p));
+        const now = quat.rotate(head.q, [0, 0, -1]);
+        return Math.acos(Math.max(-1, Math.min(1, v3.dot(to, now)))) / DEG;
+      };
+      // The gaze travels there, then stays on the point while the head comes to rest: the eyes
+      // sit in front of the pivot of the neck, so they move as the head turns.
+      const ease = Math.max(0.25, off() / LOOK_SPEED);
       t.headset.wearer.enqueue({
         type: 'fixate',
         point: [target[0], target[1], target[2]],
-        seconds,
+        ease,
+        seconds: ease + 0.4,
       });
-      return moved(t, await settle(t));
+      const elapsedMs = await settle(t);
+      const offTarget = off();
+      return {
+        ...moved(t, elapsedMs),
+        target: {
+          distance: round(v3.distance(target, head.p)),
+          // How far from the middle of the view the target ended, degrees.
+          offCentre: round(offTarget, 1),
+        },
+        ...(offTarget > 2
+          ? {
+              note: `The head does not tip that far: the target is ${Math.round(offTarget)} degrees from the middle of the view.`,
+            }
+          : {}),
+      };
     },
   },
   {

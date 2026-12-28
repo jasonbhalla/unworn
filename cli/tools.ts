@@ -242,7 +242,8 @@ export const GUIDE = [
   'Unworn is an AR/VR headset simulated in software. These tools open a web page in headless Chrome with that headset as its WebXR device, so a WebXR app can be run, driven and looked at with no hardware.',
   'A typical run: "open" the page, "enter_xr", then "look", "walk", "point", "click" as the wearer would, "screenshot" to see the result and "status" to read it as numbers, and "close" at the end.',
   'To aim a controller at something the wearer sees, give "point" or "click" a pixel of the "screenshot" of their view: no coordinates are needed.',
-  'Lengths are metres and angles are degrees. Points are given in the WebXR reference space the page itself asked for (usually "local-floor": the origin on the floor where the wearer stood when the session began, −Z the way they faced, +Y up, +X to the right) unless "space" says otherwise. These are the coordinates in which the page is given the head and the controllers; an app that moves its camera rig within its scene has other coordinates there.',
+  'Lengths are metres and angles are degrees. Points are given in the WebXR reference space the page draws in (usually "local-floor": the origin on the floor where the wearer stood when the session began, −Z the way they faced, +Y up, +X to the right) unless "space" says otherwise. These are the coordinates in which the page is given the head and the controllers; an app that moves its camera rig within its scene has other coordinates there.',
+  'On a device that sees the room, "room" lists the surfaces of the simulated room, and "status" and the tools that move the head say what of it is in the middle of the wearer\'s view ("gaze"): hold what an AR app places against them.',
   'Simulated time moves only while a tool runs: a tool that moves the head or a hand returns when the motion is over, and "wait" lets time pass. The same tools in the same order give the same frames.',
 ].join('\n');
 

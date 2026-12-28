@@ -7,7 +7,7 @@
  */
 
 import { execFile, spawn } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -16,6 +16,7 @@ import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { sessionPaths } from './daemon.js';
 import { HeadsetPage } from './page.js';
 import { decodePng, isBlue, isGreen, isMagenta, isRed, share } from './testing/png.js';
 
@@ -526,6 +527,61 @@ describe('the command-line tool', () => {
       (error: { code: number; stderr: string }) => error,
     );
     expect(after?.stderr).toContain('No page is open');
+    // …and has left nothing behind: its log is kept only if it dies.
+    const { log } = sessionPaths(session);
+    if (log) {
+      const deadline = Date.now() + 10_000;
+      while (existsSync(log) && Date.now() < deadline) await new Promise((r) => setTimeout(r, 50));
+      expect(existsSync(log)).toBe(false);
+    }
+  });
+
+  it('gives each project folder a browser of its own when no session is named', async () => {
+    const base = mkdtempSync(join(tmpdir(), 'unworn-test-'));
+    const one = join(base, 'one');
+    const two = join(base, 'two');
+    const deep = join(one, 'src', 'deep');
+    for (const folder of [deep, two]) mkdirSync(folder, { recursive: true });
+    for (const folder of [one, two]) writeFileSync(join(folder, 'package.json'), '{}');
+    // No UNWORN_SESSION from outside: these commands name no session at all.
+    const env = { ...process.env, UNWORN_SESSION: '' };
+    const from = async (cwd: string, ...words: string[]) => {
+      const { stdout } = await run(process.execPath, [cli, ...words], { cwd, env });
+      return JSON.parse(stdout) as Record<string, any>;
+    };
+    const fails = (cwd: string, ...words: string[]) =>
+      run(process.execPath, [cli, ...words], { cwd, env }).then(
+        () => null,
+        (error: { code: number; stderr: string }) => error,
+      );
+    try {
+      await from(one, 'open', url, '--device', 'virtual-reality', '--render-scale', String(SCALE));
+      // Anywhere inside the project is the same session…
+      expect((await from(deep, 'status')).device.name).toMatch(/virtual/i);
+      // …and another project has none, and is told where pages are open.
+      const other = await fails(two, 'status');
+      expect(other?.code).toBe(2);
+      expect(other?.stderr).toContain('No page is open for this folder');
+      const name =
+        /Pages are open in (?:another session|other sessions): (.*)\. Add --session/.exec(
+          other?.stderr ?? '',
+        )?.[1];
+      expect(name).toMatch(/"one-[0-9a-f]{6}"/);
+      // Its own page is its own: closing it leaves the first one open.
+      await from(two, 'open', url, '--render-scale', String(SCALE));
+      expect((await from(two, 'status')).device.name).toMatch(/mixed/i);
+      expect((await from(two, 'close')).openPages).toEqual([]);
+      expect((await from(one, 'status')).device.name).toMatch(/virtual/i);
+      // A session can be reached by its name from anywhere.
+      const session = /"(one-[0-9a-f]{6})"/.exec(name ?? '')![1];
+      expect((await from(two, 'status', '--session', session)).device.name).toMatch(/virtual/i);
+      expect((await from(deep, 'close')).openPages).toEqual([]);
+      expect((await fails(one, 'status'))?.stderr).toContain('No page is open');
+    } finally {
+      await fails(one, 'close');
+      await fails(two, 'close');
+      rmSync(base, { recursive: true, force: true });
+    }
   });
 
   it('serves the tools over MCP on standard input and output', async () => {

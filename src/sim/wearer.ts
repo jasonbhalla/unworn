@@ -101,8 +101,12 @@ export type WearerAction =
   | { type: 'lookTo'; yaw: number; pitch: number; seconds: number }
   /** Turn the gaze by an amount relative to where it is. */
   | { type: 'lookBy'; yaw: number; pitch: number; seconds: number }
-  /** Keep the eyes on a point in the world for a duration (Infinity: until replaced). */
-  | { type: 'fixate'; point: [number, number, number]; seconds: number }
+  /**
+   * Keep the eyes on a point in the world for a duration (Infinity: until replaced). The gaze
+   * travels to the point over the first `ease` seconds (0.6 if not given) and follows it after
+   * that: with `seconds` shorter than `ease`, the gaze does not arrive.
+   */
+  | { type: 'fixate'; point: [number, number, number]; seconds: number; ease?: number }
   /** Shake the head (yaw) or nod (pitch): `cycles` oscillations of ±amplitude at `hz`. */
   | { type: 'shake'; axis: 'yaw' | 'pitch'; amplitude: number; hz: number; cycles: number }
   /** Walk in a straight line to a point on the floor. */
@@ -610,8 +614,8 @@ export class Wearer {
         const dz = a.point[2] - (this.z + eyes[2]);
         const yaw = Math.atan2(-dx, -dz);
         const pitch = Math.atan2(dy, Math.hypot(dx, dz));
-        // Ease in over the first 0.6 s so that the eyes do not snap to the point.
-        const ease = minimumJerk(run.elapsed / 0.6);
+        // Ease in, so that the eyes do not snap to the point.
+        const ease = minimumJerk(run.elapsed / Math.max(a.ease ?? 0.6, 1e-3));
         const yawNow = run.from[0] + wrapAngle(yaw - run.from[0]) * ease;
         this.yawTarget = yawNow;
         this.pitchTarget = clamp(run.from[1] + (pitch - run.from[1]) * ease, -1.4, 1.4);

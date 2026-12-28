@@ -11,6 +11,11 @@ versions will follow [Semantic Versioning](https://semver.org/) once there is a 
   (a new option of the WebXR layer, `onViewerPose`), where they used the space the page had asked
   for last. A page that asks for several spaces is read rightly, and a space the page moves, as a
   teleport does, is followed.
+- A command of the command-line tool that names no session belongs to the project folder it is
+  run in (the nearest with a `.git`, else with a `package.json`), each with a browser of its own;
+  it used to go to one session, `default`, shared by every command of the user. `--session` and
+  `UNWORN_SESSION` name a session as before. A command that finds no page says which sessions
+  have one, and a session that is closed removes its log.
 - The canvas of an immersive session is cleared before each animation frame (colour, depth and
   stencil), as a device's own framebuffer is. The page's WebGL state is left as it was.
 - Node 22.12 or newer is required (was 20.19).
@@ -35,6 +40,9 @@ versions will follow [Semantic Versioning](https://semver.org/) once there is a 
 
 ### Fixed
 
+- `look_at` stopped short of its target after a turn of less than about 40 degrees (by a tenth of
+  the turn, and more for shorter ones). It now ends with the target in the middle of the view,
+  and says how far off it ended (`target.offCentre`).
 - A missing `/favicon.ico`, which the browser asks for by itself, is no longer passed on as an
   error of the page (`pageErrors`).
 - The command line's help said points are in the `local` reference space; they are in the space
@@ -60,6 +68,10 @@ versions will follow [Semantic Versioning](https://semver.org/) once there is a 
   example uses it to hide its blocks behind the room's furniture. A depth texture holds
   depth-buffer values, which is what three.js reads; `depthTexture: 'raw'`
   (`unworn open --depth-texture raw`) gives the texture the module describes. See `docs/webxr.md`.
+- What the wearer is looking at: on a device that sees the room, `status` and the commands that
+  move the head report `gaze` (the point of the room in the middle of the view, its distance and
+  the surface's name), and the new `room` command lists the room's named places and flat surfaces
+  in the page's coordinates.
 - A library for Node: `import { HeadsetPage } from 'unworn'` opens a WebXR page on the simulated
   headset from a test in any runner, with type declarations (`dist/types`). `unworn/browser` is
   `install()` for a page, and `unworn/unworn.js` the script for a script tag.

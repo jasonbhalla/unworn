@@ -34,8 +34,12 @@ node dist/cli.mjs close
   reference space, which is not the app's scene when the app moves its camera rig.
 - `click` lists the WebXR events the page was given (`events`). `point`, then `screenshot`, then
   `click` shows the aim before the press.
-- Two agents on one machine each need their own `--session <name>` (or `UNWORN_SESSION`), or they
-  share one browser.
+- On a device that sees the room, `status` and the commands that move the head report `gaze` (the
+  point of the room in the middle of the wearer's view, and the surface's name), and `room` lists
+  the room's surfaces: the truth to hold an AR app's placement against.
+- Commands belong to the project folder they are run in (the nearest with a `.git` or a
+  `package.json`), each with a browser of its own. `--session <name>` (or `UNWORN_SESSION`) names
+  one instead: needed only for two agents in the same folder.
 - `screenshot --view outside` shows the simulated room, the wearer and the controllers from above,
   and nothing of what the page draws.
 

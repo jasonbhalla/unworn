@@ -111,6 +111,20 @@ describe('Wearer', () => {
     expect(v3.dot(forward, toTarget)).toBeGreaterThan(0.9995);
   });
 
+  it('turns to a point within the time it is given, and ends looking at it', () => {
+    for (const ease of [0.25, 0.6]) {
+      const w = new Wearer({ restlessness: 0, position: [0, 1.5] });
+      const target: [number, number, number] = [0.5, 1.1, 1.0];
+      w.enqueue({ type: 'fixate', point: target, ease, seconds: ease + 0.4 });
+      w.advanceTo(Math.round((ease + 0.4) * NS_PER_S));
+      const head = w.kinematics.worldFromHead;
+      const forward = quat.rotate(head.q, [0, 0, -1]);
+      const toTarget = v3.normalize(v3.sub(target, head.p));
+      // Within a twentieth of a degree, though the eyes moved 0.1 m as the head turned.
+      expect(Math.acos(Math.min(1, v3.dot(forward, toTarget)))).toBeLessThan(0.001);
+    }
+  });
+
   it('cannot walk through furniture or walls, and stops short of them without a jolt', () => {
     const room = createLivingRoom();
     const w = new Wearer({ position: [0, 1.5], bounds: room.bounds, obstacles: room.obstacles });

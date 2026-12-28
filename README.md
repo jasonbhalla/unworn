@@ -26,9 +26,24 @@ Unworn is being built to put the whole stack in the open:
 
 ## What works today
 
-There are two ways in. To test your own WebXR page on the simulated headset, nothing needs cloning:
-[install the command-line tool](#drive-it-from-a-shell-a-test-or-a-coding-agent) into your project
-and open the page with it. To see the headset itself at work, run the explorer:
+There are two ways in.
+
+**Test your own WebXR page** on the simulated headset, from your project's folder. Nothing is
+cloned and the page is not changed:
+
+```bash
+npm install --save-dev github:jasonbhalla/unworn   # not on npm yet: this installs it from here
+npx unworn open http://localhost:5173/ --enter     # your page, on a mixed-reality headset; clicks its XR button
+npx unworn screenshot --out view.png               # what the wearer sees
+npx unworn click --pixel 480,520                   # pull the trigger on what is seen at that pixel
+npx unworn close
+```
+
+It needs Node 22.12 or newer and Chrome, Chromium or Edge.
+[More on this below](#drive-it-from-a-shell-a-test-or-a-coding-agent), and all of it in
+[docs/driving.md](docs/driving.md).
+
+**See the headset itself at work** in the explorer:
 
 ```bash
 git clone https://github.com/jasonbhalla/unworn.git
@@ -138,7 +153,8 @@ anchors, planes, layers.
 
 Checked so far with three.js r188 and a page written straight against WebXR and WebGL, in Chrome.
 A-Frame, Babylon.js and `<model-viewer>` have not been tried yet: reports and fixes are welcome.
-Unworn is not on npm or a CDN yet; today it is built from a checkout of this repository.
+Unworn is not on npm or a CDN yet: `npm install github:jasonbhalla/unworn` installs it from this
+repository.
 [docs/webxr.md](docs/webxr.md) lists every interface and feature, what is not implemented, and
 where the layer differs from a browser.
 
@@ -148,13 +164,14 @@ The `unworn` command opens a WebXR page on the simulated headset in headless Chr
 added to the page, and drives the wearer:
 
 ```bash
-npm install --save-dev github:jasonbhalla/unworn   # not on npm yet: this installs it from here
 npx unworn open http://localhost:5173/ --enter     # your page; clicks its "Enter XR" button
 npx unworn screenshot --out view.png               # what the wearer sees
 npx unworn click --pixel 480,520                   # pull the trigger on what is seen at that pixel
 npx unworn look --yaw 30                           # turn the head
-npx unworn click --target 0,1.3,-1                 # or aim at a point, in the page's coordinates
-npx unworn status                                  # head, hands, session, timing: as JSON
+npx unworn look_at --target 0,-0.9,-1.9            # or look at a point: says what of the room is there
+npx unworn click --target 0,1.3,-1                 # aim at a point, in the page's coordinates
+npx unworn walk --forward 1                        # walk; stops at the furniture
+npx unworn status                                  # head, gaze, hands, session, timing: as JSON
 npx unworn close
 ```
 
@@ -189,8 +206,12 @@ What makes it fit for tests and agents:
 - **Click what you see.** `click --pixel 385,700` takes a pixel of the wearer's picture: the wearer
   holds the controller out along their line of sight through it, so its ray meets whatever is seen
   there, at any distance. No coordinates, whatever the app does with its scene.
-- **Or give a point**, in the WebXR reference space the page asked for: the coordinates in which the
+- **Or give a point**, in the WebXR reference space the page draws in: the coordinates in which the
   page gets the head and the controllers, and those of its scene unless it moves its camera rig.
+- **The room is known.** On a device that sees the room, results say what of it is in the middle
+  of the wearer's view (`"gaze": { "surface": "table", "point": […] }`), and `room` lists its
+  surfaces in the page's coordinates: the truth to hold an AR app's hit tests and placements
+  against.
 - **Time moves only while a command runs**, and everything random comes from a seed: the same
   commands give the same poses and the same frames however fast the machine is, and on one machine
   the same pictures.

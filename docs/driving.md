@@ -24,8 +24,9 @@ want to run:
 npm install --save-dev github:jasonbhalla/unworn     # then: npx unworn <command>
 ```
 
-or run it with nothing installed (`npx -y github:jasonbhalla/unworn <command>`), or build it from
-a checkout:
+(npm writes the address into `package-lock.json` as `git+ssh://…`; `npm ci` still fetches it over
+HTTPS on a machine with no SSH key for GitHub.) Or run it with nothing installed
+(`npx -y github:jasonbhalla/unworn <command>`), or build it from a checkout:
 
 ```bash
 git clone https://github.com/jasonbhalla/unworn.git
@@ -120,23 +121,24 @@ JSON Schema.
 | `close`              | Close the page and the browser.                                                                                                                                                   |
 | `enter_xr`           | Start the page's XR session by clicking its button, found by its name or its words; `--text` or `--selector` names another.                                                       |
 | `exit_xr`            | End the session from the device's side.                                                                                                                                           |
-| `status`             | The session, head, hands, tracking error, registration, timing, stage switches and the room, as numbers.                                                                          |
+| `status`             | The session, head, what the wearer is looking at, hands, tracking error, registration, timing, stage switches and the room, as numbers.                                           |
+| `room`               | The simulated room in the page's coordinates: its named places, and its flat surfaces (floor, walls, table tops) as rectangles.                                                   |
 | `wait`               | Let simulated time pass.                                                                                                                                                          |
-| `look`               | Turn the head by an angle.                                                                                                                                                        |
-| `look_at`            | Turn the head to look at a point.                                                                                                                                                 |
+| `look`               | Turn the head by an angle: `--yaw` (left is positive) and `--pitch` (up is positive), in degrees.                                                                                 |
+| `look_at`            | Turn the head to look at a point: `--target x,y,z`. The result says what of the room is then in the middle of the view.                                                           |
 | `walk`               | Walk by a distance (`--forward`, `--right`) or to a point on the floor (`--to x,z`).                                                                                              |
-| `set_height`         | Crouch or stand.                                                                                                                                                                  |
-| `shake_head`         | Shake or nod quickly, and report how well content stayed in place.                                                                                                                |
+| `set_height`         | Crouch or stand: `--eye-height 1.05`, metres above the floor.                                                                                                                     |
+| `shake_head`         | Shake or nod quickly (`--axis yaw` or `pitch`), and report how well content stayed in place.                                                                                      |
 | `point`              | Aim a controller at what is seen at a pixel of the wearer's view (`--pixel x,y`) or at a point (`--target x,y,z`), and keep it there.                                             |
-| `reach`              | Move a hand to a point, as far as the arm reaches.                                                                                                                                |
-| `rest_hand`          | Lower a hand, or hold it ready in front of the body.                                                                                                                              |
+| `reach`              | Move a hand to a point (`--target x,y,z`), as far as the arm reaches.                                                                                                             |
+| `rest_hand`          | Lower a hand, or hold it ready in front of the body (`--ready`).                                                                                                                  |
 | `click`              | Press a control and let go; with `--pixel` or `--target`, aim there first. The trigger is WebXR's `select`. The result lists the events the page was given.                       |
 | `press`, `release`   | Hold a control down, and let go: for dragging.                                                                                                                                    |
-| `thumbstick`         | Tilt a thumbstick and hold it.                                                                                                                                                    |
+| `thumbstick`         | Tilt a thumbstick and hold it: `--x` and `--y`, from −1 to 1.                                                                                                                     |
 | `set_stages`         | Switch stages of the headset's display path on or off (reprojection, lens correction…).                                                                                           |
 | `set_app_frame_time` | Set how long the app is taken to need for a frame, to see it at a low frame rate.                                                                                                 |
 | `screenshot`         | A picture: `--view wearer` (through the lens), `app` (the frame the page drew), `outside` (the simulated room with the wearer in it) or `page` (the browser window).              |
-| `evaluate`           | Run JavaScript in the page and return its value.                                                                                                                                  |
+| `evaluate`           | Run JavaScript in the page and return its value: `unworn evaluate "app.state"`.                                                                                                   |
 | `console`            | What the page wrote to its console, and its errors.                                                                                                                               |
 
 `enter_xr` looks first for the buttons that three.js makes (checked) and for the names that
@@ -149,6 +151,12 @@ is looking and where the controllers point. It shows nothing of what the page dr
 that sees the room (mixed reality, glasses) it tells where the wearer stands among the furniture
 that the app's content is laid over; on a virtual-reality headset the wearer sees none of that
 room, the picture says so in a `note`, and the wearer's view is the picture to go by.
+
+`screenshot --view wearer` on a device that sees the room shows that room the way the device
+delivers it: video from its cameras, moved to where the eyes are with the depth it measured. Edges
+of near things wobble in it and thin things fray, as they do in real see-through headsets, and the
+round outline and the coloured rim are the lens. None of that is the page's doing. For exactly
+what the page drew, and nothing else, use `--view app`.
 
 ### When a click does nothing
 
@@ -169,6 +177,15 @@ it did with the event: most often a ray built from the controller's position in 
 coordinates. If `events` is empty, no session is running or the control is not the one the app
 listens for (`--button squeeze`).
 
+On a device that sees the room, `status` and every command that moves the head report `gaze`: the
+point of the room in the middle of the wearer's view, its distance, and the name of the surface if
+it is one of the room's named ones (`"surface": "table"`). `room` lists those surfaces and where
+they are. Both are the truth about the simulated room, in the page's coordinates, so they are what
+to hold an app's answer against: an AR app that puts a thing where the wearer looks should put it
+at `gaze.point`, and a thing placed on the table should be at the height of the table's `center`.
+`look_at` ends with its target within a few tenths of a degree of the middle of the view (a head
+that is held still still moves a little), and says how far off it ended in `target.offCentre`.
+
 `status` reports, among the rest, `registration`: how far a virtual point pinned to the room is
 shown from its place, as an angle at the eye in arcminutes, over the last second. It is the measure
 of how steady the app's content looks to the wearer, and what `set_stages` and `set_app_frame_time`
@@ -181,10 +198,17 @@ the point of the room in the middle of their view (`measuredAt` says where).
 hands it one request over a local socket (a file only this user can reach; nothing listens on the
 network). `unworn close` ends it, and it ends by itself after half an hour of no use.
 
-- `--session <name>`, before or after any command, keeps several pages apart, each with its own
-  browser. The environment variable `UNWORN_SESSION` sets it for a whole shell. Without it, every
-  command of the same user goes to one session, `default`: two jobs or agents that run side by
-  side on one machine each need a name of their own.
+- A command belongs to the project folder it is run in: the nearest folder at or above the working
+  directory that holds a `.git`, else the nearest with a `package.json`. Each project has a
+  browser of its own, so two jobs or agents at work in different projects on one machine never
+  reach each other's page, and `cd` inside a project changes nothing. `--session <name>`, before
+  or after any command, names a session instead (the environment variable `UNWORN_SESSION` does
+  it for a whole shell): to keep several pages apart inside one project, or to reach one page
+  from several folders. A command that finds no page says which sessions have one.
+- What it writes outside the project is in the system's temporary folder, under `unworn-<user>/`
+  (the socket, and a log of the background process) and `unworn-chrome-…/` (the browser's
+  profile). `unworn close` removes all three; the log stays only if the background process died,
+  to say why.
 - `--some-name` is the argument `someName`. A point is three numbers with commas: `--target 0,1.3,-1`.
   `--json '{"yaw": 30}'` gives all the arguments at once.
 - `--headed` on `open` shows the browser window, with the wearer's view over the page, to watch a

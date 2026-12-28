@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { mixedRealityHeadset } from '../display/profile.js';
+import { mixedRealityHeadset, virtualRealityHeadset } from '../display/profile.js';
 import { Headset } from '../headset/headset.js';
 import type { HeadsetRuntime } from '../headset/xr-runtime.js';
 import { pose, quat, v3 } from '../math/index.js';
@@ -75,6 +75,100 @@ describe('the commands', () => {
     const { position, forward } = gaze(t);
     const to = v3.normalize(v3.sub(point, position));
     expect(Math.acos(v3.dot(to, forward)) / DEG).toBeLessThan(1);
+  });
+
+  it('look at a point exactly, after a short turn as after a long one', async () => {
+    // The eyes sit in front of the pivot of the neck, so they move as the head turns: the head
+    // must still end with the point in the middle of the view, however short the turn was.
+    const t = target();
+    const start = v3.clone(t.headset.wearer.kinematics.worldFromHead.p);
+    const points = [
+      [start[0] + 0.1, start[1] - 0.05, start[2] - 2], // 3 degrees away
+      [start[0] - 0.1, start[1] - 0.9, start[2] - 1.9], // 25 degrees down
+      [start[0] + 2, start[1] - 1.5, start[2] + 1], // behind and down
+      [start[0] + 0.3, start[1] + 0.1, start[2] - 0.35], // near: the eyes' own movement matters most
+    ];
+    for (const point of points) {
+      const result = (await runCommand(t, 'look_at', { target: point, space: 'world' })) as {
+        target: { distance: number; offCentre: number };
+        note?: string;
+      };
+      const { position, forward } = gaze(t);
+      const to = v3.normalize(v3.sub(point, position));
+      expect(Math.acos(Math.min(1, v3.dot(to, forward))) / DEG).toBeLessThan(0.1);
+      expect(result.target.offCentre).toBeLessThan(0.1);
+      expect(result.target.distance).toBeCloseTo(v3.distance(point, position), 2);
+      expect(result.note).toBeUndefined();
+    }
+    // Straight down is further than a head tips: the result says how far off it ended.
+    const down = (await runCommand(t, 'look_at', {
+      target: [gaze(t).position[0], 0, gaze(t).position[2]],
+      space: 'world',
+    })) as { target: { offCentre: number }; note?: string };
+    expect(down.target.offCentre).toBeGreaterThan(5);
+    expect(down.note).toMatch(/does not tip that far/);
+  });
+
+  it('say what of the room is in the middle of the view, and describe the room', async () => {
+    const t = target();
+    const room = (await runCommand(t, 'room')) as {
+      space: string;
+      seenByWearer: boolean;
+      anchors: Record<string, number[]>;
+      surfaces: {
+        name: string;
+        center: number[];
+        normal: number[];
+        right: number[];
+        up: number[];
+      }[];
+    };
+    expect(JSON.parse(JSON.stringify(room))).toEqual(room);
+    expect(room.space).toBe('world');
+    expect(room.seenByWearer).toBe(true);
+    const names = room.surfaces.map((surface) => surface.name);
+    expect(names).toEqual(expect.arrayContaining(['floor', 'ceiling', 'table']));
+    const table = room.surfaces.find((surface) => surface.name === 'table')!;
+    expect(table.normal).toEqual([0, 1, 0]);
+    expect(table.center[1]).toBeCloseTo(room.anchors.tableTop[1], 3);
+
+    // Looking at a point of the table top: the gaze ends on the table, at that point.
+    const onTable = [table.center[0] + 0.2, table.center[1], table.center[2] + 0.1];
+    const looked = (await runCommand(t, 'look_at', { target: onTable, space: 'world' })) as {
+      gaze: { surface?: string; point: number[]; distance: number };
+      target: { distance: number };
+    };
+    expect(looked.gaze.surface).toBe('table');
+    expect(v3.distance(looked.gaze.point, onTable)).toBeLessThan(0.01);
+    expect(looked.gaze.distance).toBeCloseTo(looked.target.distance, 2);
+    // The same is in the status.
+    const status = (await runCommand(t, 'status')) as { gaze: typeof looked.gaze };
+    expect(status.gaze).toEqual(looked.gaze);
+
+    // At the floor beside the table.
+    const floor = (await runCommand(t, 'look_at', {
+      target: [gaze(t).position[0] - 0.9, 0, gaze(t).position[2] - 0.4],
+      space: 'world',
+    })) as typeof looked;
+    expect(floor.gaze.surface).toBe('floor');
+    expect(floor.gaze.point[1]).toBeCloseTo(0, 3);
+  });
+
+  it('say nothing of the gaze into a room the wearer does not see', async () => {
+    const headset = new Headset({
+      profile: virtualRealityHeadset,
+      world: createLivingRoom(1),
+      seed: 1,
+      wearer: { restlessness: 0 },
+      hands: { restlessness: 0 },
+    });
+    const t: ControlTarget = { headset, step: (ms) => headset.advance(Math.round(ms * 1e6)) };
+    const looked = (await runCommand(t, 'look', { yaw: 20 })) as { gaze?: unknown };
+    expect(looked.gaze).toBeUndefined();
+    const status = (await runCommand(t, 'status')) as { gaze: unknown };
+    expect(status.gaze).toBeNull();
+    const room = (await runCommand(t, 'room')) as { seenByWearer: boolean };
+    expect(room.seenByWearer).toBe(false);
   });
 
   it('walk by a distance, the way the wearer faces', async () => {

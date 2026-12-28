@@ -23,7 +23,7 @@ import {
   parseArguments,
   UsageError,
 } from './args.js';
-import { ask, runDaemon } from './daemon.js';
+import { ask, defaultSession, runDaemon } from './daemon.js';
 import { McpServer, serveStdio } from './mcp.js';
 import { HeadsetPage } from './page.js';
 import { format } from './print.js';
@@ -53,7 +53,9 @@ function overview(): string {
     ...toolSpecs.map((t) => `  ${t.name.padEnd(width)}  ${t.title}`),
     '',
     'Options for every tool:',
-    '  --session <name>   keep several pages apart: each name has its own browser (default: "default")',
+    '  --session <name>   a browser of its own under that name (or set UNWORN_SESSION). Without',
+    '                     it, each project folder (the nearest with a .git or a package.json)',
+    '                     has its own.',
     '  --json <object>    give the arguments as one JSON object',
     '',
     GUIDE,
@@ -140,12 +142,15 @@ async function main(words: string[]): Promise<number> {
     return 0;
   }
   const { args, extra } = parseArguments(spec.inputSchema, rest, OWN_OPTIONS);
-  const session = extra.session ?? process.env.UNWORN_SESSION ?? 'default';
+  // A command that names no session belongs to the project folder it is run in.
+  const named = extra.session ?? (process.env.UNWORN_SESSION || undefined);
+  const own = named === undefined ? defaultSession(process.cwd()) : null;
   const answer = await ask(
-    session,
+    named ?? own!.name,
     { tool: spec.name, args },
     // Only "open" starts the background process: the rest need a page that is already there.
     spec.name === 'open' ? { command: [process.execPath, fileURLToPath(import.meta.url)] } : null,
+    own?.folder,
   );
   if (!answer.ok) {
     console.error(`unworn: ${answer.error}`);

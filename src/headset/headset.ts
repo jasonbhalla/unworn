@@ -311,6 +311,7 @@ export class Headset {
   /** The room, for the measurement's lines of sight. */
   private readonly raycaster: WorldRaycaster;
   private readonly hit: RayHit = { distance: 0, triangle: 0 };
+  private readonly rayHit: RayHit = { distance: 0, triangle: 0 };
   private measuredPoint: Vec3 | null = null;
   private front: PanelFrame | null = null;
   private back: PanelFrame | null = null;
@@ -741,6 +742,21 @@ export class Headset {
       eye.p[1] + forward[1] * this.hit.distance,
       eye.p[2] + forward[2] * this.hit.distance,
     );
+  }
+
+  /**
+   * How far along a ray the nearest surface of the room is, metres, or null if there is none
+   * within `maxDistance`. This is the truth, from the room's own geometry, not what a sensor
+   * of the headset measured. `direction` is a unit vector; both are in world coordinates.
+   */
+  roomDistance(
+    origin: ArrayLike<number>,
+    direction: ArrayLike<number>,
+    maxDistance = 100,
+  ): number | null {
+    return this.raycaster.cast(origin, direction, maxDistance, this.rayHit)
+      ? this.rayHit.distance
+      : null;
   }
 
   /**
