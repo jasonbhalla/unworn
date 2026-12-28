@@ -22,6 +22,22 @@ export interface ImuSample {
 }
 
 /** An 8-bit greyscale image, row-major, top row first. */
+/**
+ * Continuous-time noise densities of an inertial sensor, per axis: what a
+ * datasheet or an Allan-variance analysis gives, and what a tracker needs to
+ * know to weigh inertial samples against images.
+ */
+export interface ImuNoiseModel {
+  /** Gyroscope white noise (angle random walk), rad/s/√Hz. */
+  gyroNoiseDensity: number;
+  /** Gyroscope bias random walk (rate random walk), rad/s²/√Hz. */
+  gyroBiasRandomWalk: number;
+  /** Accelerometer white noise (velocity random walk), m/s²/√Hz. */
+  accelNoiseDensity: number;
+  /** Accelerometer bias random walk, m/s³/√Hz. */
+  accelBiasRandomWalk: number;
+}
+
 export interface GrayImage {
   width: number;
   height: number;

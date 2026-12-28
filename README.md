@@ -5,9 +5,10 @@
 > **Status: early, and moving.** What works today is the display pipeline: a simulated wearer in a
 > simulated room, see-through cameras, an app drawing virtual objects, and a compositor with pose
 > prediction, reprojection and lens correction feeding a panel behind a lens, all on one simulated
-> clock, with every stage switchable and its effect measured. Head tracking still reads the
-> simulator's true head pose, a labelled stand-in, while the real tracker is being built. See
-> [what works today](#what-works-today) and the [roadmap](#roadmap).
+> clock, with every stage switchable and its effect measured. The head tracker's estimator is
+> written and measured, and not yet connected: head tracking in the explorer still reads the
+> simulator's true head pose, a labelled stand-in. See [what works today](#what-works-today) and the
+> [roadmap](#roadmap).
 
 ## The idea
 
@@ -61,6 +62,27 @@ and a real tracker adds its own error. They come from the test suite
 browser and no GPU; [docs/display-pipeline.md](docs/display-pipeline.md) explains each stage and how
 the measurement is made.
 
+### The head tracker
+
+The headset's own head tracker is a visual-inertial odometry filter (a multi-state constraint Kalman
+filter), written from the papers, in [`src/tracking/vio/`](src/tracking/vio/). It takes inertial
+samples and features followed through the cameras' images, and gives the pose of the head several
+hundred times a second together with how uncertain it is. It works with one camera, a stereo pair or
+a ring of fisheye cameras.
+
+Measured in simulation on a minute of natural head motion (44 m of path, turns of up to 200 degrees
+a second), with a stereo pair of cameras at 30 frames a second, a consumer-grade inertial sensor at
+1000 Hz and one pixel of noise on every feature: the position estimate ends 5 mm from the truth
+(0.012 % of the path) and the orientation 0.12° off. Over 20 other random runs the worst is 32 mm
+and 0.6°, and the uncertainty the filter reports matches its real error. A frame costs 1.4 ms in
+Node.
+
+Two things are not done. The features in these runs are simulated tracks, not yet found in rendered
+images, and the filter is not yet connected to the headset in the explorer.
+[docs/visual-inertial-odometry.md](docs/visual-inertial-odometry.md) derives every step, lists the
+limits (a single camera at rest, no map, starting only from rest) and gives the command that
+reproduces each number.
+
 ## Roadmap
 
 - [x] **Display pipeline.** Wearer and room simulation, passthrough video, app frames, pose
@@ -68,11 +90,14 @@ the measurement is made.
       persistence, device profiles (mixed-reality headset, virtual-reality headset, see-through
       glasses), registration and latency measurement.
 - [ ] **Explorer.** Done: switches for every stage, live measurements, scripted head motion, slow
-      motion, three devices. To come: a view of the wearer from outside, a timeline of each frame's
-      journey, both eyes side by side.
-- [ ] **Sensors.** A simulated inertial unit and tracking cameras with realistic noise and timing.
-- [ ] **Head tracking.** Visual-inertial odometry from the simulated cameras and inertial unit,
-      replacing the stand-in. In progress.
+      motion, three devices, the room seen from outside with the wearer and their hands in it. To
+      come: a timeline of each frame's journey, both eyes side by side.
+- [ ] **Sensors.** Done: a simulated inertial unit with white noise and wandering bias; pinhole and
+      fisheye camera models. To come: tracking cameras that see the room, with realistic exposure
+      and timing.
+- [ ] **Head tracking.** Done: the visual-inertial odometry filter, measured on simulated feature
+      tracks. To come: finding and following features in the cameras' images, and the tracker
+      running inside the headset in place of the stand-in. In progress.
 - [ ] **WebXR device.** Point a WebXR app at Unworn in place of a headset.
 - [ ] **Automation.** A command-line tool and a tool server for scripts and coding agents: move the
       head and hands, walk through a room, read back what was shown and how well it held.

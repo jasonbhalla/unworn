@@ -16,6 +16,14 @@ versions will follow [Semantic Versioning](https://semver.org/) once there is a 
 - The wearer's hands and controllers: at rest, held ready, aimed at a point or reaching to one, with
   triggers, squeeze, buttons and a thumbstick, moving as arms do. Shown in the view from outside.
 - `Headset.app`: a real application can draw the app's frames in place of the built-in content.
+- Controller tracking (a labelled stand-in), a switch for the passthrough video, and
+  `Hands.aimAt` for pointing a controller at a moving target.
+- The head tracker's estimator: a visual-inertial odometry filter (multi-state constraint Kalman
+  filter) for one or several cameras, with first-estimate Jacobians, static initialisation, late
+  frames used at their own time, and pose prediction. Measured in simulation; not yet connected to
+  the headset. See `docs/visual-inertial-odometry.md`.
+- A simulated inertial sensor with white noise and bias random walk, and pinhole
+  (radial-tangential) and fisheye (Kannala–Brandt) camera models.
 - Device profiles: a mixed-reality headset, a virtual-reality headset and see-through glasses.
 - The explorer: a page with a switch for every stage, live measurements, scripted head motion and
   slow motion.
