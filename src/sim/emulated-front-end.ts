@@ -8,7 +8,10 @@
  * through the camera's lens, hidden when something is in the way or when the
  * surface is seen too obliquely, followed for as long as they stay in view,
  * and with the pixel error a tracker makes. A landmark that leaves view and
- * comes back is a new feature: nothing is recognised again.
+ * comes back is a new feature, as from a front end that only follows what it
+ * sees from frame to frame. With `recognition` set, a returning landmark is
+ * instead reported under the id it had before, with that probability, as a
+ * front end that knows a place again would report it.
  *
  * The output has the same form as a real front end's, a `FeatureFrame` of
  * pixel positions, so the tracker cannot tell the difference; but the hard
@@ -47,6 +50,13 @@ export interface EmulatedFrontEndOptions {
   borderMargin?: number;
   /** A surface seen at more than this angle from its normal is not followed, radians. Default 75°. */
   maxObliquity?: number;
+  /**
+   * The chance that a landmark coming back into view is reported under the
+   * feature id it had before: what a front end that knows a place again would
+   * do, and what lets a tracker with a map correct its drift when the wearer
+   * returns. Default 0: a landmark that returns is a new feature.
+   */
+  recognition?: number;
 }
 
 export class EmulatedFrontEnd {
@@ -54,10 +64,15 @@ export class EmulatedFrontEnd {
   readonly cameras: readonly FrontEndCamera[];
   /** Landmarks being followed now: index of the landmark → id of the feature. */
   readonly followed = new Map<number, number>();
+  /** Landmarks reported again under the id they had before, so far. */
+  recognitions = 0;
 
   private readonly rays: WorldRaycaster;
   private readonly noise: Rng;
   private readonly choice: Rng;
+  private readonly recognise: Rng;
+  /** Index of a landmark → the id it was last followed under. Kept only when recognising. */
+  private readonly lastId = new Map<number, number>();
   private readonly order: Uint32Array;
   private nextId = 1;
   private readonly options: Required<Omit<EmulatedFrontEndOptions, 'world' | 'cameras'>>;
@@ -77,6 +92,7 @@ export class EmulatedFrontEnd {
       maxRange: options.maxRange ?? 10,
       borderMargin: options.borderMargin ?? 6,
       maxObliquity: options.maxObliquity ?? (75 * Math.PI) / 180,
+      recognition: Math.min(1, Math.max(0, options.recognition ?? 0)),
     };
     this.cameras = options.cameras;
     this.landmarks = sampleLandmarks(options.world, this.options.landmarks, this.options.seed);
@@ -84,6 +100,7 @@ export class EmulatedFrontEnd {
     const rng = new Rng(this.options.seed).fork('front end');
     this.noise = rng.fork('pixels');
     this.choice = rng.fork('choice');
+    this.recognise = rng.fork('recognition');
     // A fixed shuffle of the landmarks: new features are looked for along it.
     this.order = new Uint32Array(this.landmarks.count);
     for (let i = 0; i < this.order.length; i++) this.order[i] = i;
@@ -150,7 +167,10 @@ export class EmulatedFrontEnd {
           seen = true;
         }
       }
-      if (!seen) this.followed.delete(landmark);
+      if (!seen) {
+        this.followed.delete(landmark);
+        if (this.options.recognition > 0) this.lastId.set(landmark, id);
+      }
     }
 
     // Each camera that follows too few picks up new ones, wherever the shuffle lands.
@@ -162,8 +182,7 @@ export class EmulatedFrontEnd {
       for (let k = 0; k < n && counts[c] < wanted; k++) {
         const landmark = this.order[(start + k) % n];
         if (this.followed.has(landmark) || !this.sees(c, landmark)) continue;
-        const id = this.nextId++;
-        this.followed.set(landmark, id);
+        const id = this.startFollowing(landmark);
         report(c, id);
         // The other cameras find the same corner if they can see it: a stereo match.
         for (let other = 0; other < cameras; other++) {
@@ -172,5 +191,20 @@ export class EmulatedFrontEnd {
       }
     }
     return { tNs, observations };
+  }
+
+  /** Start following a landmark: under a new id, or the one it had before if it is recognised. */
+  private startFollowing(landmark: number): number {
+    let id = -1;
+    if (this.options.recognition > 0) {
+      const before = this.lastId.get(landmark);
+      if (before !== undefined && this.recognise.float() < this.options.recognition) {
+        id = before;
+        this.recognitions++;
+      }
+    }
+    if (id < 0) id = this.nextId++;
+    this.followed.set(landmark, id);
+    return id;
   }
 }

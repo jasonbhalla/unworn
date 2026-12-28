@@ -49,6 +49,10 @@ versions will follow [Semantic Versioning](https://semver.org/) once there is a 
   example uses it to hide its blocks behind the room's furniture. A depth texture holds
   depth-buffer values, which is what three.js reads; `depthTexture: 'raw'`
   (`unworn open --depth-texture raw`) gives the texture the module describes. See `docs/webxr.md`.
+- `recognition` for the simulated tracking cameras
+  (`new Headset({ sensors: { frontEnd: { recognition: 0.7 } } })`): the chance that a point of the
+  room coming back into view is reported under the feature id it had before, as a front end that
+  knows a place again would report it. Off by default: a returning point is a new feature.
 - `renderScale` (`unworn open --render-scale 0.5`): the size of the frames the page is asked to
   draw, as a fraction of the device's own, for browsers that draw in software.
 - `dist/unworn.js`, a single file that puts Unworn on a page with one script tag, and

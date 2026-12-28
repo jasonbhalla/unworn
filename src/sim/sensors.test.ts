@@ -386,6 +386,45 @@ describe('EmulatedFrontEnd', () => {
     const back = ids(0, 3);
     expect(back.size).toBeGreaterThan(100);
     expect([...back].some((id) => first.has(id) || behind.has(id))).toBe(false);
+    expect(frontEnd.recognitions).toBe(0);
+  });
+
+  it('knows a landmark again as often as it is told to', () => {
+    // Look ahead, look behind, look ahead again: which of the landmarks seen the second time
+    // ahead were also seen the first time, and under what id?
+    const returning = (recognition: number) => {
+      const frontEnd = new EmulatedFrontEnd({ world: room, cameras: stereoCameras(), recognition });
+      const look = (yaw: number, t: number) => {
+        frontEnd.observe(t, pose.pose(head.p, quat.fromYawPitchRoll(yaw, 0, 0)));
+        return new Map(frontEnd.followed);
+      };
+      const first = look(0, 0);
+      look(Math.PI, 1);
+      const back = look(0, 2);
+      let again = 0,
+        sameId = 0;
+      for (const [landmark, id] of back) {
+        const before = first.get(landmark);
+        if (before === undefined) continue;
+        again++;
+        if (id === before) sameId++;
+        // An id never passes to a different landmark.
+        else expect([...first.values()]).not.toContain(id);
+      }
+      expect(frontEnd.recognitions).toBe(sameId);
+      return { again, sameId, ids: [...back.values()] };
+    };
+    const all = returning(1);
+    expect(all.again).toBeGreaterThan(20);
+    expect(all.sameId).toBe(all.again);
+    const some = returning(0.5);
+    expect(some.sameId).toBeGreaterThan(0.25 * some.again);
+    expect(some.sameId).toBeLessThan(0.75 * some.again);
+    expect(returning(0).sameId).toBe(0);
+    // No id is reported for two landmarks at once.
+    expect(new Set(some.ids).size).toBe(some.ids.length);
+    // Recognising changes only the ids: the same landmarks are followed either way.
+    expect(returning(0).again).toBe(all.again);
   });
 
   it('does not see through things', () => {

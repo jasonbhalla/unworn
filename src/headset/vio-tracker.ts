@@ -89,7 +89,7 @@ export class VioHeadTracker implements HeadTracker {
     return this.sensors.features ?? 'images';
   }
 
-  /** True once the tracker has a pose to give. It needs half a second of stillness to start. */
+  /** True once the tracker has a pose to give. It needs a moment of stillness to start. */
   get tracking(): boolean {
     return this.vio.initialized;
   }
