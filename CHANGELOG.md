@@ -95,6 +95,9 @@ versions will follow [Semantic Versioning](https://semver.org/) once there is a 
 
 ### Added
 
+- `examples/three-vite-vitest`: a second project to copy, a three.js VR app built with Vite and
+  six Vitest tests that run it on the simulated headset (finding things by colour in the wearer's
+  picture, a timer of the app in simulated time, turning round, walking), with a workflow.
 - The `locate` command: the pixel of the picture of the wearer's view at which a point is, whether
   the wearer can see that place, how far it is and what of the room is in front of it. `look_at`
   returns the same for its target (`target.pixel`).

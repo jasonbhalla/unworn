@@ -1,0 +1,22 @@
+{
+  "name": "three-vite-vitest",
+  "private": true,
+  "type": "module",
+  "description": "A three.js VR app built with Vite, and Vitest tests that run it on a simulated headset.",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "three": "^0.188.0"
+  },
+  "devDependencies": {
+    "unworn": "github:jasonbhalla/unworn",
+    "vite": "^8.4.6",
+    "vitest": "^5.1.2"
+  },
+  "engines": {
+    "node": ">=22.12"
+  }
+}

@@ -48,7 +48,7 @@ jobs:
       - run: npm ci
       # Uses the Chrome that the runner image has installed; nothing is downloaded.
       - run: npm run test:browser
-      # The project in examples/, a WebXR app and its tests, run against this checkout.
+      # The projects in examples/, each an app and its tests, run against this checkout.
       - run: npm run test:example
 
   compat:

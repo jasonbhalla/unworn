@@ -468,9 +468,11 @@ The same simulated headset can also be loaded by the page itself:
 `import { install } from 'unworn/browser'`, or the script `unworn/unworn.js`
 ([In the page](#in-the-page)).
 
-[`examples/test-a-webxr-app`](../examples/test-a-webxr-app) is a whole project of this kind to
-copy: a small WebXR app, its tests for Node's own test runner, and a workflow that runs them on
-GitHub and keeps the pictures of what the wearer saw.
+[`examples/`](../examples) has two whole projects of this kind to copy, each with a workflow that
+runs its tests on GitHub and keeps the pictures of what the wearer saw:
+[`three-vite-vitest`](../examples/three-vite-vitest), a three.js app built with Vite and tested with
+Vitest, and [`test-a-webxr-app`](../examples/test-a-webxr-app), a page written straight against
+WebXR with tests for Node's own test runner.
 
 The end-to-end tests of this repository use the class the same way:
 [`cli/end-to-end.browser.ts`](../cli/end-to-end.browser.ts) opens a small WebXR page, turns the

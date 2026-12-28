@@ -54,11 +54,12 @@ _Recorded this way on [the three.js example](site/examples/three/main.ts) of thi
 a click, a turn, another click, a few steps and a turn back between `record_start` and
 `record_stop`. The room is the simulated one; the blocks are the app's._
 
-It needs Node 22.12 or newer and Chrome, Chromium or Edge.
-[More on this below](#drive-it-from-a-shell-a-test-or-a-coding-agent), and all of it in
-[docs/driving.md](docs/driving.md). For a test suite,
-[examples/test-a-webxr-app](examples/test-a-webxr-app) is a whole project to copy: a small WebXR
-app, five tests that run it on the simulated headset, and a workflow that runs them on GitHub.
+It needs Node 22.12 or newer and Chrome, Chromium or Edge. [More on this
+below](#drive-it-from-a-shell-a-test-or-a-coding-agent), and all of it in
+[docs/driving.md](docs/driving.md). For a test suite, [examples/](examples) has two whole projects
+to copy, each an app, tests that run it on the simulated headset, and a workflow that runs them on
+GitHub: [a three.js app built with Vite and tested with Vitest](examples/three-vite-vitest), and [a
+page written straight against WebXR, tested with Node's own test runner](examples/test-a-webxr-app).
 
 **See the headset itself at work** in the explorer:
 
