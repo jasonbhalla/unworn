@@ -46,8 +46,10 @@ src/sim/        the simulated world, wearer and hardware (the truth)
 src/display/    lens model and device profiles
 src/headset/    the runtime: app loop, compositor timing, tracker interface, measurements
 src/tracking/   image processing and visual-inertial odometry
+src/webxr/      the WebXR Device API, written from the specifications, on an abstract device
+src/browser/    Unworn in a web page: the headset as the page's WebXR device
 src/gl/         WebGL2 drawing: the room, the compositor's passes, the wearer's view
-site/           the explorer: the page you open
+site/           the explorer (the page you open) and example apps (site/examples/)
 docs/           how each stage works, and the conventions everything shares
 ```
 

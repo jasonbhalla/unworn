@@ -2,13 +2,13 @@
 
 **A complete AR/VR headset in software, running in a browser tab.** Head and hand tracking, room mapping, display and lenses, each built from scratch and open to explore. Switch a part off and see what breaks.
 
-> **Status: early, and moving.** What works today is the display pipeline: a simulated wearer in a
-> simulated room, see-through cameras, an app drawing virtual objects, and a compositor with pose
-> prediction, reprojection and lens correction feeding a panel behind a lens, all on one simulated
-> clock, with every stage switchable and its effect measured. The head tracker's estimator is
-> written and measured, and not yet connected: head tracking in the explorer still reads the
-> simulator's true head pose, a labelled stand-in. See [what works today](#what-works-today) and the
-> [roadmap](#roadmap).
+> **Status: early, and moving.** What works today: the display pipeline (a simulated wearer in a
+> simulated room, see-through cameras, and a compositor with pose prediction, reprojection and lens
+> correction feeding a panel behind a lens, all on one simulated clock, with every stage switchable
+> and its effect measured), and a WebXR device, so that an unmodified WebXR app runs on the
+> simulated headset. The head tracker's estimator is written and measured, and not yet connected:
+> head tracking still reads the simulator's true head pose, a labelled stand-in. See
+> [what works today](#what-works-today) and the [roadmap](#roadmap).
 
 ## The idea
 
@@ -67,6 +67,47 @@ and a real tracker adds its own error. They come from the test suite
 browser and no GPU; [docs/display-pipeline.md](docs/display-pipeline.md) explains each stage and how
 the measurement is made.
 
+### Run a WebXR app on it
+
+Unworn implements the [WebXR Device API](https://www.w3.org/TR/webxr/), so a page written for a
+real headset runs on the simulated one. With `npm run dev` running, open
+`http://localhost:4200/examples/three/`: an ordinary three.js app
+([`site/examples/three/main.ts`](site/examples/three/main.ts)) whose only added lines are
+
+```ts
+import { install } from '../../../src/browser/unworn.js';
+
+install({ device: 'mixed-reality' }); // or 'virtual-reality', or 'glasses'
+```
+
+![A three.js WebXR app running on the simulated headset: its blocks and cones appear in the room, seen through both lenses](docs/images/three-example.jpg)
+
+Press the page's own "START XR" button. The headset wakes the app for every frame with a predicted
+head pose, takes the picture it draws, and puts it through the same compositor, reprojection and
+lens as everything else; what you see is what the wearer would see through the lenses. Move the
+mouse to point the right controller and click for its trigger; right-drag or the arrow keys look
+around, W A S D walk, Esc ends the session. A mixed-reality headset offers `immersive-ar` and
+`immersive-vr`, with the app's picture laid over the camera video or over black; the glasses add
+its light to the room, inside their small field of view.
+
+For a test or a coding agent, `install()` returns the object that is also `window.unworn`: the
+whole headset (`unworn.headset`: the wearer's head and hands, every switch, the measurements) and,
+with `install({ clock: 'manual' })`, a clock that moves only when the script calls
+`unworn.advance(ms)`, so a run sees the same frames every time.
+
+What the app gets: both eyes' views and projection, `viewer`, `local`, `local-floor`,
+`bounded-floor` and `unbounded` reference spaces, two controllers with trigger, squeeze, thumbstick
+and buttons as `xr-standard` gamepads with `select` and `squeeze` events, and hit tests against the
+room's floor, walls and table. Hit tests and controller poses come from the simulator's knowledge of
+the room and the hands (labelled stand-ins, until the headset maps the room and tracks its
+controllers itself). Not offered yet: hand tracking, anchors, planes, depth, layers.
+
+Checked so far with three.js r188 in Chrome. A-Frame, Babylon.js and `<model-viewer>` have not been
+tried yet: reports and fixes are welcome. Packaging is also to come, so that a page can load
+Unworn with one script tag; today the import above is from a checkout of this repository.
+[docs/webxr.md](docs/webxr.md) lists every interface and feature, what is not implemented, and
+where the layer differs from a browser.
+
 ### The head tracker
 
 The headset's own head tracker is a visual-inertial odometry filter (a multi-state constraint Kalman
@@ -105,7 +146,10 @@ reproduces each number.
 - [ ] **Head tracking.** Done: the visual-inertial odometry filter, measured on simulated feature
       tracks. To come: finding and following features in the cameras' images, and the tracker
       running inside the headset in place of the stand-in. In progress.
-- [ ] **WebXR device.** Point a WebXR app at Unworn in place of a headset.
+- [ ] **WebXR device.** Done: the WebXR Device API with the gamepad, augmented-reality, hit-test
+      and hand-input modules, written from the specifications; the headset as its device; a
+      three.js example. To come: a single file to load with one script tag, checks against A-Frame,
+      Babylon.js and the Immersive Web samples, hand input from the headset, anchors and planes.
 - [ ] **Automation.** A command-line tool and a tool server for scripts and coding agents: move the
       head and hands, walk through a room, read back what was shown and how well it held.
 - [ ] **Room mapping** and **hand tracking.**

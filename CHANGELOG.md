@@ -16,6 +16,12 @@ versions will follow [Semantic Versioning](https://semver.org/) once there is a 
 
 ### Added
 
+- A WebXR device. `src/webxr/` implements the WebXR Device API (sessions, frames, reference spaces,
+  views, input sources and gamepads, hit testing, hand input) from the specifications, with no
+  dependencies; `HeadsetRuntime` makes the simulated headset its device; `install()` in
+  `src/browser/unworn.ts` puts both on a page, with mouse and keyboard control of the wearer and a
+  manual clock for scripts. An unmodified three.js app runs on it (`site/examples/three/`). See
+  `docs/webxr.md`.
 - The display pipeline: a simulated wearer and room, passthrough video, app frames, pose prediction,
   rotational reprojection, lens distortion and chromatic aberration correction, low persistence,
   with exact measurement of registration error and frame ages. Runs and is tested without a browser

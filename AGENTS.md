@@ -26,8 +26,10 @@ src/sim/        the truth: clock and scheduler, the wearer, the room
 src/display/    lens model, device profiles
 src/headset/    the runtime: app loop, compositor timing, tracker interface, measurement
 src/tracking/   sensor data types, image processing, visual-inertial odometry
+src/webxr/      the WebXR Device API, on an abstract device (no DOM or WebGL needed)
+src/browser/    Unworn in a web page: installs the headset as the page's WebXR device
 src/gl/         WebGL2 drawing
-site/           the explorer page
+site/           the explorer page, and example apps in site/examples/
 docs/           conventions.md (read first), and one document per stage
 ```
 
