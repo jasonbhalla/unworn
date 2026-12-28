@@ -6,7 +6,7 @@ import {
 } from '../display/profile.js';
 import { NS_PER_MS, NS_PER_S } from '../sim/clock.js';
 import { createLivingRoom } from '../sim/room.js';
-import { Headset, type StageSwitches } from './headset.js';
+import { Headset, type AppFrame, type StageSwitches } from './headset.js';
 
 const world = createLivingRoom();
 
@@ -118,5 +118,63 @@ describe('display pipeline', () => {
       .meanArcmin;
     expect(off).toBeGreaterThan(5 * on);
     expect(shake({}, seeThroughGlasses).registration.worldLagArcmin).toBe(0);
+  });
+
+  /** Run a second with a real application attached; report its frames and when each was lit. */
+  function withApp(tookMs?: number) {
+    const headset = new Headset({ profile: mixedRealityHeadset, world });
+    const frames: AppFrame[] = [];
+    const shown: { frame: AppFrame; litStartNs: number; litEndNs: number }[] = [];
+    headset.app = {
+      drawFrame(frame) {
+        // Called at the instant the frame begins, with the pose to draw for.
+        expect(frame.beginNs).toBe(headset.nowNs);
+        expect(frame.external).toBe(true);
+        frames.push(frame);
+        const panel = headset.frontPanel;
+        if (panel?.app && shown.at(-1)?.frame !== panel.app) {
+          shown.push({ frame: panel.app, litStartNs: panel.litStartNs, litEndNs: panel.litEndNs });
+        }
+        return tookMs;
+      },
+    };
+    headset.advance(NS_PER_S);
+    return { headset, frames, shown };
+  }
+
+  it('wakes a real application once a frame, for the moment its frame is shown', () => {
+    const { frames, shown } = withApp();
+    const refreshNs = NS_PER_S / mixedRealityHeadset.display.refreshHz;
+    expect(frames.length).toBeGreaterThanOrEqual(89);
+    // Woken on the display's refreshes, one frame at a time.
+    for (let i = 1; i < frames.length; i++) {
+      expect(frames[i].id).toBe(frames[i - 1].id + 1);
+      const gap = (frames[i].beginNs - frames[i - 1].beginNs) / refreshNs;
+      expect(Math.abs(gap - Math.round(gap))).toBeLessThan(1e-3);
+    }
+    // The time the app was told its frame would be seen is when the panel was lit with it.
+    expect(shown.length).toBeGreaterThan(80);
+    for (const { frame, litStartNs, litEndNs } of shown) {
+      expect(frame.displayNs).toBeGreaterThanOrEqual(litStartNs);
+      expect(frame.displayNs).toBeLessThanOrEqual(litEndNs);
+    }
+  });
+
+  it('takes a real application’s own word for how long it drew', () => {
+    const { headset, shown } = withApp(25);
+    // 25 ms is more than two refreshes at 90 Hz: a new frame every third refresh.
+    expect(headset.timing.appFps).toBe(30);
+    expect(headset.latestApp!.readyNs - headset.latestApp!.beginNs).toBe(25 * NS_PER_MS);
+    // After its first frame the headset knows how slow the app is, and aims each
+    // frame at the refresh that will first show it.
+    expect(shown.length).toBeGreaterThan(25);
+    for (const { frame, litStartNs, litEndNs } of shown.slice(2)) {
+      expect(frame.displayNs).toBeGreaterThanOrEqual(litStartNs);
+      expect(frame.displayNs).toBeLessThanOrEqual(litEndNs);
+    }
+    headset.app = null;
+    headset.advance(2 * NS_PER_S);
+    expect(headset.timing.appFps).toBeGreaterThanOrEqual(89);
+    expect(headset.latestApp!.external).toBe(false);
   });
 });

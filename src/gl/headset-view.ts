@@ -20,6 +20,7 @@ import {
   type PanelFrame,
   type VideoFrame,
 } from '../headset/headset.js';
+import { CapturePass, type CaptureRect, type ImageSource } from './capture.js';
 import { ComposePass, EyePass, MAX_EYE_SAMPLES, PresentPass } from './compositor.js';
 import { FullscreenPass, RenderTarget, type GL } from './gl.js';
 import { Holograms } from './holograms.js';
@@ -95,6 +96,7 @@ export class HeadsetView {
   private readonly composePass: ComposePass;
   private readonly eyePass: EyePass;
   private readonly presentPass: PresentPass;
+  private readonly capturePass: CapturePass;
   private readonly eyes: EyeResources[];
   private readonly appSlots = new Slots<AppFrame>(APP_SLOTS);
   private readonly videoSlots = new Slots<VideoFrame>(VIDEO_SLOTS);
@@ -115,6 +117,7 @@ export class HeadsetView {
     this.composePass = new ComposePass(gl, pass);
     this.eyePass = new EyePass(gl, pass);
     this.presentPass = new PresentPass(gl, pass);
+    this.capturePass = new CapturePass(gl, pass);
     const a = world.anchors;
     this.holograms = new Holograms(gl, {
       tableTop: a.tableTop,
@@ -170,12 +173,53 @@ export class HeadsetView {
 
   // ------------------------------------------------------- drawing frames on demand
 
+  /**
+   * Keep the picture a real application drew for one of the headset's app
+   * frames. Call it from `AppClient.drawFrame`, once the application has drawn:
+   * the picture is copied at once, so the source can be drawn over afterwards.
+   *
+   * `rects` says where each eye's image is in the source, in pixels with the
+   * origin at the bottom left. Each must have been drawn with the eye's
+   * `renderFov`. With `opaque`, the source's alpha is ignored (a virtual-reality
+   * app covers the whole view).
+   */
+  setAppImage(
+    frame: AppFrame,
+    source: ImageSource,
+    size: { width: number; height: number },
+    rects: Record<EyeName, CaptureRect>,
+    opaque: boolean,
+  ): void {
+    const h = this.headset;
+    const gl = this.gl;
+    const slot =
+      this.appSlots.get(frame) ??
+      this.appSlots.assign(frame, [h.latestApp, h.frontPanel?.app, h.backPanel?.app]);
+    this.capturePass.load(source, size.width, size.height);
+    // Both eyes, whichever are being shown: the picture cannot be asked for again later.
+    for (const eye of this.eyes) {
+      eye.eyeBuffers[slot].bind();
+      this.capturePass.draw(rects[eye.geometry.name], opaque);
+    }
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+  }
+
   private appSlot(frame: AppFrame): number {
     const existing = this.appSlots.get(frame);
     if (existing !== undefined) return existing;
     const h = this.headset;
     const slot = this.appSlots.assign(frame, [h.latestApp, h.frontPanel?.app, h.backPanel?.app]);
     const gl = this.gl;
+    if (frame.external) {
+      // A real application's frame whose picture was not kept: show nothing.
+      for (const eye of this.eyes) {
+        eye.eyeBuffers[slot].bind();
+        gl.clearColor(0, 0, 0, 0);
+        gl.clear(gl.COLOR_BUFFER_BIT);
+      }
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+      return slot;
+    }
     // The app draws with the tracker's idea of where the head is in the world.
     const worldFromHead = pose.compose(h.tracker.worldFromLocal, frame.renderPose);
     for (const eye of this.activeEyes()) {
@@ -277,6 +321,7 @@ export class HeadsetView {
       for (const t of [...eye.eyeBuffers, ...eye.video, ...eye.panels]) t.dispose();
       eye.direct?.dispose();
     }
+    this.capturePass.dispose();
     this.outside.dispose();
   }
 

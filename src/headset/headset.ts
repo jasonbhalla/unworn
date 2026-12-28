@@ -130,11 +130,34 @@ export interface TimingStats {
 /** One frame of the app: the pose it was drawn for, and when. */
 export interface AppFrame {
   id: number;
+  /** When the app was woken to draw it. */
   beginNs: number;
+  /** When it finished drawing. */
   readyNs: number;
+  /** When the headset expected the frame's light to reach the eye, as it told the app. */
+  displayNs: number;
+  /** The head pose the app was told to draw for, in the tracker's frame. */
   renderPose: Pose;
   /** The time the app animated its content for, seconds. */
   contentTime: number;
+  /** True if an `AppClient` drew this frame, false for the built-in content. */
+  external: boolean;
+}
+
+/**
+ * A real application that draws the app's frames in place of the built-in
+ * content: for example a WebXR page. The headset wakes it once per frame, as a
+ * device's runtime wakes an app.
+ */
+export interface AppClient {
+  /**
+   * Draw one frame for `frame.renderPose`, to be shown at `frame.displayNs`.
+   * Called at simulated time `frame.beginNs`. The client keeps the picture (see
+   * `HeadsetView.setAppImage`). If it returns a number, that is how long the
+   * drawing is taken to have lasted, in milliseconds of simulated time;
+   * otherwise the headset's `appRenderMs` is used.
+   */
+  drawFrame(frame: AppFrame): number | void;
 }
 
 /** One frame from the passthrough cameras. */
@@ -190,9 +213,13 @@ export class Headset {
   tracker: HeadTracker;
   /** Simulated time the app takes to render one frame, ms. */
   appRenderMs = 5;
+  /** A real application to draw the frames, or null for the built-in content. */
+  app: AppClient | null = null;
 
   private readonly refreshNs: number;
   private appBusy = false;
+  /** How long the application said its last frame took, ns: the best guess for its next. */
+  private reportedRenderNs: number | null = null;
   private appFrameCounter = 0;
   private newestApp: AppFrame | null = null;
   private videoFrames: VideoFrame[] = [];
@@ -283,7 +310,10 @@ export class Headset {
   // ------------------------------------------------------------------ app frames
 
   private beginAppFrame(nowNs: number): void {
-    const renderNs = Math.round(this.appRenderMs * NS_PER_MS);
+    if (!this.app) this.reportedRenderNs = null;
+    // How long the frame is expected to take decides which refresh it is aimed at. For a
+    // real application that is its previous frame's time, as on a device.
+    const renderNs = this.reportedRenderNs ?? Math.round(this.appRenderMs * NS_PER_MS);
     const lead = Math.round(this.profile.compositor.leadMs * NS_PER_MS);
     // The first refresh whose compositor deadline this frame can make.
     const refreshes = Math.max(1, Math.ceil((renderNs + lead) / this.refreshNs));
@@ -294,9 +324,16 @@ export class Headset {
       id: this.appFrameCounter++,
       beginNs: nowNs,
       readyNs: nowNs + renderNs,
+      displayNs: photonNs,
       renderPose,
       contentTime: photonNs / NS_PER_S,
+      external: this.app !== null,
     };
+    const tookMs = this.app?.drawFrame(frame);
+    if (typeof tookMs === 'number' && Number.isFinite(tookMs)) {
+      this.reportedRenderNs = Math.max(0, Math.round(tookMs * NS_PER_MS));
+      frame.readyNs = nowNs + this.reportedRenderNs;
+    }
     this.appBusy = true;
     this.scheduler.at(
       'app frame ready',
