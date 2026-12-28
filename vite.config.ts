@@ -27,6 +27,6 @@ export default defineConfig({
     include: ['src/**/*.test.ts', 'cli/**/*.test.ts'],
     environment: 'node',
     // Some tests paint images or run long simulations; shared CI machines are slow.
-    testTimeout: 30_000,
+    testTimeout: 60_000,
   },
 });

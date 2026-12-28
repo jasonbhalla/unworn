@@ -123,11 +123,24 @@ a second), with a stereo pair of cameras at 30 frames a second, a consumer-grade
 and 0.6°, and the uncertainty the filter reports matches its real error. A frame costs 1.4 ms in
 Node.
 
-Two things are not done. The features in these runs are simulated tracks, not yet found in rendered
-images, and the filter is not yet connected to the headset in the explorer.
 [docs/visual-inertial-odometry.md](docs/visual-inertial-odometry.md) derives every step, lists the
 limits (a single camera at rest, no map, starting only from rest) and gives the command that
 reproduces each number.
+
+The features come from the tracker's eyes, in [`src/tracking/image/`](src/tracking/image/): corners
+found with FAST and spread over the image, followed from frame to frame with pyramidal
+Lucas–Kanade starting from where the gyroscope says they went, held in place over long tracks by
+re-aligning each with the patch from the frame it was first seen in, matched between the cameras
+of a stereo pair, and checked against the motion of the camera so that points on moving things are
+thrown out. On a 60-frame stereo sequence of rendered images the positions it reports are off by
+0.04 pixels (median), and a stereo frame with 150 features in each camera takes 4.3 ms in Node.
+[docs/feature-tracking.md](docs/feature-tracking.md) explains each step, what was measured with
+and without it, and what it cannot do; so far it has been measured on rendered views of textured
+planes only.
+
+What is not done: the two halves have each been measured on their own, the filter on simulated
+feature tracks and the feature tracker on rendered images, and they are not yet joined to each
+other or to the headset in the explorer.
 
 ## Roadmap
 
@@ -144,8 +157,10 @@ reproduces each number.
       fisheye camera models. To come: tracking cameras that see the room, with realistic exposure
       and timing.
 - [ ] **Head tracking.** Done: the visual-inertial odometry filter, measured on simulated feature
-      tracks. To come: finding and following features in the cameras' images, and the tracker
-      running inside the headset in place of the stand-in. In progress.
+      tracks; finding and following features in camera images, measured on rendered images. To
+      come: the two joined and running inside the headset in place of the stand-in (in progress),
+      landmarks kept in a map so that the head holds still at rest and comes back to the same
+      place, tests on recorded data sets.
 - [ ] **WebXR device.** Done: the WebXR Device API with the gamepad, augmented-reality, hit-test
       and hand-input modules, written from the specifications; the headset as its device; a
       three.js example. To come: a single file to load with one script tag, checks against A-Frame,

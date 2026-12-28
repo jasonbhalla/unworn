@@ -37,6 +37,11 @@ versions will follow [Semantic Versioning](https://semver.org/) once there is a 
   filter) for one or several cameras, with first-estimate Jacobians, static initialisation, late
   frames used at their own time, and pose prediction. Measured in simulation; not yet connected to
   the headset. See `docs/visual-inertial-odometry.md`.
+- The head tracker's image front end (`src/tracking/image/`): image pyramids, FAST corners chosen
+  on a grid, pyramidal Lucas–Kanade tracking with a gyroscope prior and brightness compensation,
+  anchor patches against drift, forward-backward and epipolar (two-point RANSAC) checks, and
+  stereo matching for any camera models. Measured on rendered images. See
+  `docs/feature-tracking.md`.
 - A simulated inertial sensor with white noise and bias random walk, and pinhole
   (radial-tangential) and fisheye (Kannala–Brandt) camera models.
 - Device profiles: a mixed-reality headset, a virtual-reality headset and see-through glasses.
