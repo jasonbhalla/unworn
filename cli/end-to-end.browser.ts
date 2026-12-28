@@ -364,10 +364,21 @@ describe('opening pages', () => {
     expect(virtual.share).toBeGreaterThan(0.005);
   });
 
+  it('waits for a button that the page makes after it has loaded', async () => {
+    const page = await open({ url: `${url}?late=1200`, device: 'virtual-reality' });
+    try {
+      // Not there yet, and not waited for: the answer says so at once.
+      await expect(page.enterXR({ waitMs: 0 })).rejects.toThrow('No control that starts');
+      expect(await page.enterXR()).toEqual({ mode: 'immersive-vr', clicked: 'Enter VR' });
+    } finally {
+      await page.close();
+    }
+  });
+
   it('finds the button by its words or a selector, and lists the buttons when it cannot', async () => {
     const page = await open({ device: 'mixed-reality' });
     try {
-      await expect(page.enterXR({ text: 'Launch' })).rejects.toThrow(
+      await expect(page.enterXR({ text: 'Launch', waitMs: 300 })).rejects.toThrow(
         'The controls on the page are: "Enter VR", "Start AR", "About".',
       );
       expect(await page.enterXR({ selector: '#ar' })).toEqual({

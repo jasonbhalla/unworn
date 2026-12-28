@@ -143,8 +143,9 @@ JSON Schema.
 
 `enter_xr` looks first for the buttons that three.js makes (checked) and for the names that
 A-Frame, Babylon.js and `<model-viewer>` give theirs (not yet checked against those libraries),
-then for any button whose words say "enter", "start" or the like with "VR", "AR" or "XR". When it
-finds none, it lists the buttons that are on the page.
+then for any button whose words say "enter", "start" or the like with "VR", "AR" or "XR". A page
+often makes its button a moment after it has loaded, so it keeps looking for five seconds
+(`--wait-ms`); when it finds none, it lists the buttons that are on the page.
 
 `screenshot --view outside` shows the simulated room from above, the wearer in it, where the headset
 is looking and where the controllers point. It shows nothing of what the page draws. On a device
@@ -278,7 +279,9 @@ with `isError` and a sentence that says what to change.
 The server is written against the specification with no SDK
 ([`cli/mcp.ts`](../cli/mcp.ts)) and speaks both forms of the protocol: revision 2026-07-28, where
 every request carries its version and `server/discover` describes the server, and the revisions
-from 2024-11-05 to 2025-11-25, which open with `initialize`.
+from 2024-11-05 to 2025-11-25, which open with `initialize`. It has been tried with the client of
+the official TypeScript SDK (`@modelcontextprotocol/sdk` 1.32): connecting, listing the tools,
+calling them, pictures and errors.
 
 ## In the page
 

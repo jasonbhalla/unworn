@@ -392,19 +392,40 @@ export class HeadsetPage {
    * words; `text` or `selector` names another.
    */
   async enterXR(
-    options: { text?: string; selector?: string; mode?: 'immersive-vr' | 'immersive-ar' } = {},
+    options: {
+      text?: string;
+      selector?: string;
+      mode?: 'immersive-vr' | 'immersive-ar';
+      /** How long to wait for the button to be there, ms. Default 5000. */
+      waitMs?: number;
+    } = {},
   ): Promise<{ mode: string; clicked: string | null }> {
     if (!(await this.presenting())) {
-      const target = (await this.evaluate(
-        `(${findEnterButton.toString()})(${JSON.stringify(options.selector ?? null)}, ${JSON.stringify(
-          options.text ?? null,
-        )}, ${JSON.stringify(options.mode ?? null)})`,
-      )) as { x?: number; y?: number; label?: string; error?: string; controls?: string[] };
+      type Target = { x?: number; y?: number; label?: string; error?: string; controls?: string[] };
+      const find = `(${findEnterButton.toString()})(${JSON.stringify(options.selector ?? null)}, ${JSON.stringify(
+        options.text ?? null,
+      )}, ${JSON.stringify(options.mode ?? null)})`;
+      // A page often makes its button a moment after it has loaded: once its modules have
+      // arrived, or once it has asked whether the session is supported. Keep looking for a while.
+      const waitMs = options.waitMs ?? 5000;
+      const until = Date.now() + waitMs;
+      let target: Target;
+      for (;;) {
+        try {
+          target = (await this.evaluate(find)) as Target;
+        } catch (error) {
+          // The page was reloading (a development server does that on its first visit).
+          target = { error: error instanceof Error ? error.message : String(error) };
+        }
+        if (target.error === undefined || Date.now() >= until) break;
+        await new Promise((resolve) => setTimeout(resolve, 100));
+      }
       if (target.error !== undefined || target.x === undefined || target.y === undefined) {
         const seen = target.controls?.length
           ? ` The controls on the page are: ${target.controls.map((c) => `"${c}"`).join(', ')}.`
           : '';
-        throw new PageError(`${target.error}${seen}`);
+        const waited = waitMs >= 1000 ? ` (Looked for ${Math.round(waitMs / 1000)} s.)` : '';
+        throw new PageError(`${target.error}${seen}${waited}`);
       }
       // A real click, so that the page counts it as the person's own doing.
       const click = { x: target.x, y: target.y, button: 'left', clickCount: 1 };

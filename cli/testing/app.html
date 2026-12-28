@@ -36,6 +36,14 @@
         { at: [-1.5, 1.6, 0], size: 0.25, color: [0, 1, 0, 1] },
         { at: [1.5, 1.6, 0], size: 0.25, color: [0, 0, 1, 1] },
       ];
+      // With ?late=1200 the buttons appear that many milliseconds after the page has loaded, as
+      // those of a page that fetches its modules or asks what is supported first.
+      const late = Number(new URLSearchParams(location.search).get('late'));
+      if (late > 0) {
+        const buttons = [...document.querySelectorAll('button')];
+        for (const button of buttons) button.style.display = 'none';
+        setTimeout(() => buttons.forEach((button) => (button.style.display = '')), late);
+      }
       const depthUse = new URLSearchParams(location.search).get('depth');
       if (depthUse) cubes.push({ at: [3, 3.2, -8], size: 1, color: [1, 0, 1, 1] });
 

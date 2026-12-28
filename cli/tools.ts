@@ -26,6 +26,7 @@ export interface PageLike {
     text?: string;
     selector?: string;
     mode?: 'immersive-vr' | 'immersive-ar';
+    waitMs?: number;
   }): Promise<{ mode: string; clicked: string | null }>;
   exitXR(): Promise<void>;
   presenting(): Promise<boolean>;
@@ -145,7 +146,7 @@ const browserTools: ToolSpec[] = [
     name: 'enter_xr',
     title: 'Start the XR session',
     description:
-      'Start the page\'s XR session the way a person would: by clicking its "Enter VR" or "Start AR" button. The button is found by the names the common libraries give theirs and by its words; "text" or "selector" names another, and if none is found the answer lists the buttons on the page. Returns the mode of the session. If a session is already running, nothing is clicked.',
+      'Start the page\'s XR session the way a person would: by clicking its "Enter VR" or "Start AR" button. The button is found by the names the common libraries give theirs and by its words; "text" or "selector" names another, and if none appears within a few seconds the answer lists the buttons on the page. Returns the mode of the session. If a session is already running, nothing is clicked.',
     inputSchema: withPage(
       s.object({
         text: s.string('The words on the button to click.'),
@@ -154,6 +155,10 @@ const browserTools: ToolSpec[] = [
           'immersive-vr',
           'immersive-ar',
         ]),
+        waitMs: s.number(
+          'How long to keep looking for the button, milliseconds: a page may make it a moment after it has loaded.',
+          { minimum: 0, maximum: 60000, default: 5000 },
+        ),
       }),
     ),
     readOnly: false,

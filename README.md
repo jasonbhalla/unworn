@@ -311,9 +311,10 @@ once, when tracking starts, so that the demo's content has a place to be.
       three.js example; a single file to load with one script tag. To come: checks against A-Frame,
       Babylon.js and the Immersive Web samples, hand input from the headset, anchors and planes.
 - [ ] **Automation.** Done: commands that move the head and hands, walk through the room and read
-      back what was shown, as a command-line tool, an MCP server and a page interface, driving
-      headless Chrome with reproducible time. To come: a package on npm, a library entry point for
-      Node test suites, recording a run as a video, rooms of your own.
+      back what was shown, as a command-line tool, an MCP server, a library for Node test suites
+      and a page interface, driving headless Chrome with reproducible time; aiming a controller at
+      what is seen; what of the room the wearer is looking at. To come: a package on npm,
+      recording a run as a video, rooms of your own.
 - [ ] **Room mapping** and **hand tracking.**
 
 Help is welcome on every line of this list, including the ones in progress.

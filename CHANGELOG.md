@@ -40,6 +40,9 @@ versions will follow [Semantic Versioning](https://semver.org/) once there is a 
 
 ### Fixed
 
+- `enter_xr` (and `open --enter`) looked for the page's XR button once, and failed on a page that
+  makes its button a moment after loading: on the first visit to a development server, or while
+  the page asks what is supported. It now keeps looking for five seconds (`waitMs`).
 - `look_at` stopped short of its target after a turn of less than about 40 degrees (by a tenth of
   the turn, and more for shorter ones). It now ends with the target in the middle of the view,
   and says how far off it ended (`target.offCentre`).
