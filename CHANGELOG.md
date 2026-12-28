@@ -49,6 +49,8 @@ versions will follow [Semantic Versioning](https://semver.org/) once there is a 
   example uses it to hide its blocks behind the room's furniture. A depth texture holds
   depth-buffer values, which is what three.js reads; `depthTexture: 'raw'`
   (`unworn open --depth-texture raw`) gives the texture the module describes. See `docs/webxr.md`.
+- The command line's own options (`--session`, `--out`) may be written before the command:
+  `unworn --session two look --yaw 30`.
 - `recognition` for the simulated tracking cameras
   (`new Headset({ sensors: { frontEnd: { recognition: 0.7 } } })`): the chance that a point of the
   room coming back into view is reported under the feature id it had before, as a front end that

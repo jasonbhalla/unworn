@@ -49,6 +49,28 @@ function parseValue(schema: Schema, text: string, name: string): unknown {
 }
 
 /**
+ * Put the command first. The command line's own options (`own`, such as
+ * `session`) may be written before the command, as in
+ * `unworn --session two look --yaw 30`; this moves them behind it, where
+ * `parseArguments` reads them.
+ */
+export function commandFirst(words: readonly string[], own: readonly string[]): string[] {
+  const moved: string[] = [];
+  let i = 0;
+  while (i < words.length) {
+    const word = words[i];
+    if (!word.startsWith('--')) break;
+    const equals = word.indexOf('=');
+    if (!own.includes(camel(word.slice(2, equals === -1 ? undefined : equals)))) break;
+    moved.push(word);
+    i++;
+    // Its value is the next word, unless it was given with "=".
+    if (equals === -1 && i < words.length) moved.push(words[i++]);
+  }
+  return [...words.slice(i), ...moved];
+}
+
+/**
  * Parse the words after a tool's name. Words the tool does not know are an
  * error, except those in `extra` (options of the command line itself), which
  * are returned apart.

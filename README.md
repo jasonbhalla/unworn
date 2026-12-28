@@ -144,13 +144,13 @@ The `unworn` command opens a WebXR page on the simulated headset in headless Chr
 added to the page, and drives the wearer:
 
 ```bash
-npm install && npm link                        # in a checkout; builds the command
-unworn open http://localhost:5173/ --enter     # your page; clicks its "Enter XR" button
-unworn look --yaw 30                           # turn the head
-unworn click --target 0,1.3,-1                 # point a controller there and pull the trigger
-unworn screenshot --out view.png               # what the wearer sees
-unworn status                                  # head, hands, session, timing: as JSON
-unworn close
+npm install --save-dev github:jasonbhalla/unworn   # not on npm yet: this installs it from here
+npx unworn open http://localhost:5173/ --enter     # your page; clicks its "Enter XR" button
+npx unworn look --yaw 30                           # turn the head
+npx unworn click --target 0,1.3,-1                 # point a controller there and pull the trigger
+npx unworn screenshot --out view.png               # what the wearer sees
+npx unworn status                                  # head, hands, session, timing: as JSON
+npx unworn close
 ```
 
 ![Commands in a shell, and the two pictures they produced: the wearer's view of a three.js app in the simulated room, and the room from outside with the wearer in it](docs/images/driving.jpg)
@@ -160,7 +160,9 @@ unworn close
 
 ```json
 {
-  "mcpServers": { "unworn": { "command": "node", "args": ["/path/to/unworn/dist/cli.mjs", "mcp"] } }
+  "mcpServers": {
+    "unworn": { "command": "npx", "args": ["-y", "github:jasonbhalla/unworn", "mcp"] }
+  }
 }
 ```
 

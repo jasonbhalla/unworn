@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { s } from '../src/control/schema.js';
-import { describeOptions, parseArguments, UsageError } from './args.js';
+import { commandFirst, describeOptions, parseArguments, UsageError } from './args.js';
 
 const schema = s.object(
   {
@@ -14,6 +14,41 @@ const schema = s.object(
   ['url'],
 );
 const parse = (...words: string[]) => parseArguments(schema, words, ['session', 'out']);
+
+describe('commandFirst', () => {
+  const own = ['session', 'out'];
+
+  it("moves the command line's own options behind the command", () => {
+    expect(commandFirst(['--session', 'two', 'look', '--yaw', '30'], own)).toEqual([
+      'look',
+      '--yaw',
+      '30',
+      '--session',
+      'two',
+    ]);
+    expect(commandFirst(['--session=two', '--out', 'a.png', 'screenshot'], own)).toEqual([
+      'screenshot',
+      '--session=two',
+      '--out',
+      'a.png',
+    ]);
+  });
+
+  it('leaves everything else as it is', () => {
+    expect(commandFirst(['look', '--yaw', '30', '--session', 'two'], own)).toEqual([
+      'look',
+      '--yaw',
+      '30',
+      '--session',
+      'two',
+    ]);
+    expect(commandFirst(['--version'], own)).toEqual(['--version']);
+    expect(commandFirst(['--help', 'look'], own)).toEqual(['--help', 'look']);
+    expect(commandFirst([], own)).toEqual([]);
+    // An option with its value missing is left for the parser to complain about.
+    expect(commandFirst(['--session'], own)).toEqual(['--session']);
+  });
+});
 
 describe('parseArguments', () => {
   it('reads options by the schema', () => {

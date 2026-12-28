@@ -15,7 +15,7 @@
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { describeOptions, kebab, parseArguments, UsageError } from './args.js';
+import { commandFirst, describeOptions, kebab, parseArguments, UsageError } from './args.js';
 import { ask, runDaemon } from './daemon.js';
 import { McpServer, serveStdio } from './mcp.js';
 import { HeadsetPage } from './page.js';
@@ -83,8 +83,11 @@ function toolHelp(name: string): string {
   ].join('\n');
 }
 
+/** Options of the command line itself, not of any one command. */
+const OWN_OPTIONS = ['session', 'out'];
+
 async function main(words: string[]): Promise<number> {
-  const [command, ...rest] = words;
+  const [command, ...rest] = commandFirst(words, OWN_OPTIONS);
   if (!command || command === 'help' || command === '--help' || command === '-h') {
     console.log(rest[0] ? toolHelp(rest[0]) : overview());
     return 0;
@@ -133,7 +136,7 @@ async function main(words: string[]): Promise<number> {
     console.log(toolHelp(spec.name));
     return 0;
   }
-  const { args, extra } = parseArguments(spec.inputSchema, rest, ['session', 'out']);
+  const { args, extra } = parseArguments(spec.inputSchema, rest, OWN_OPTIONS);
   const session = extra.session ?? process.env.UNWORN_SESSION ?? 'default';
   const answer = await ask(
     session,

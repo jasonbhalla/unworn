@@ -19,6 +19,9 @@ node dist/cli.mjs status                                  # JSON: session, head,
 node dist/cli.mjs close
 ```
 
+- From another project, with no checkout: `npm install --save-dev github:jasonbhalla/unworn`, then
+  `npx unworn <command>` in place of `node dist/cli.mjs <command>`; or, with nothing installed,
+  `npx -y github:jasonbhalla/unworn <command>`.
 - `node dist/cli.mjs tools --json` lists every command with a JSON Schema of its arguments;
   `node dist/cli.mjs <command> --help` describes one.
 - `node dist/cli.mjs mcp` is the same set of commands as an MCP server on standard input and output.

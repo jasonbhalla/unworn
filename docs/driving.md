@@ -16,7 +16,15 @@ The first two need Chrome, Chromium or Edge on the machine, and Node 22.12 or ne
 downloaded: the browser is found where it is installed (also one that Playwright or Puppeteer
 installed), or named with the environment variable `CHROME_PATH`.
 
-Until the first release on npm, build from a checkout:
+Until the first release on npm, install it from the repository, into the project whose page you
+want to run:
+
+```bash
+npm install --save-dev github:jasonbhalla/unworn     # then: npx unworn <command>
+```
+
+or run it with nothing installed (`npx -y github:jasonbhalla/unworn <command>`), or build it from
+a checkout:
 
 ```bash
 git clone https://github.com/jasonbhalla/unworn.git
@@ -25,7 +33,9 @@ npm install          # also builds dist/cli.mjs and dist/unworn.js
 npm link             # optional: makes the `unworn` command available everywhere
 ```
 
-Without `npm link`, write `node /path/to/unworn/dist/cli.mjs` wherever `unworn` appears below.
+Below, `unworn` stands for whichever of these you use: `npx unworn`,
+`npx -y github:jasonbhalla/unworn`, plain `unworn` after `npm link`, or
+`node /path/to/unworn/dist/cli.mjs`.
 
 ## A first run
 
@@ -129,8 +139,8 @@ the point of the room in the middle of their view (`measuredAt` says where).
 hands it one request over a local socket (a file only this user can reach; nothing listens on the
 network). `unworn close` ends it, and it ends by itself after half an hour of no use.
 
-- `--session <name>` on any command keeps several pages apart, each with its own browser. The
-  environment variable `UNWORN_SESSION` sets it for a whole shell.
+- `--session <name>`, before or after any command, keeps several pages apart, each with its own
+  browser. The environment variable `UNWORN_SESSION` sets it for a whole shell.
 - `--some-name` is the argument `someName`. A point is three numbers with commas: `--target 0,1.3,-1`.
   `--json '{"yaw": 30}'` gives all the arguments at once.
 - `--headed` on `open` shows the browser window, with the wearer's view over the page, to watch a
@@ -182,14 +192,15 @@ on standard input and output. For clients that are set up with a JSON file:
 {
   "mcpServers": {
     "unworn": {
-      "command": "node",
-      "args": ["/path/to/unworn/dist/cli.mjs", "mcp"]
+      "command": "npx",
+      "args": ["-y", "github:jasonbhalla/unworn", "mcp"]
     }
   }
 }
 ```
 
-and for Claude Code: `claude mcp add unworn -- node /path/to/unworn/dist/cli.mjs mcp`.
+and for Claude Code: `claude mcp add unworn -- npx -y github:jasonbhalla/unworn mcp`. From a
+checkout, the command is `node` with the arguments `/path/to/unworn/dist/cli.mjs` and `mcp`.
 
 Each tool is one of the commands above, with the same arguments. `open` returns the id of the page,
 and every other tool takes an optional `page` to say which one; left out, it is the page opened
