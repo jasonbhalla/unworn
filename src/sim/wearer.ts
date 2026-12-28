@@ -88,6 +88,8 @@ export interface FloorObstacle {
   maxX: number;
   minZ: number;
   maxZ: number;
+  /** What it is, as one would say it in a sentence: "the sofa". */
+  name?: string;
 }
 
 export interface WearerConfig {

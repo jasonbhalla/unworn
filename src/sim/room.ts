@@ -89,7 +89,7 @@ export function createLivingRoom(seed = 1): World {
   ]) {
     m.box([sx * 0.59, 0.35, -0.6 + sz * 0.315], [0.045, 0.7, 0.045], metal);
   }
-  m.obstacles.push({ minX: -0.65, maxX: 0.65, minZ: -0.975, maxZ: -0.225 });
+  m.obstacles.push({ minX: -0.65, maxX: 0.65, minZ: -0.975, maxZ: -0.225, name: 'the table' });
   // Things on the table, kept to its ends so that the middle is free.
   m.box([0.47, 0.74 + 0.0475, -0.42], [0.08, 0.095, 0.08], ceramic, { yaw: 0.3 });
   m.box([0.52, 0.74 + 0.05, -0.42], [0.012, 0.05, 0.03], ceramic, { yaw: 0.3 }); // mug handle
@@ -114,7 +114,7 @@ export function createLivingRoom(seed = 1): World {
 
   // ---- sofa against the left wall
   const sofaZ = 0.45;
-  m.box([-2.02, 0.21, sofaZ], [0.92, 0.42, 1.9], fabric, { solid: true });
+  m.box([-2.02, 0.21, sofaZ], [0.92, 0.42, 1.9], fabric, { solid: true, name: 'the sofa' });
   m.box([-2.37, 0.66, sofaZ], [0.22, 0.48, 1.9], fabric);
   m.box([-2.02, 0.54, sofaZ - 0.86], [0.92, 0.24, 0.18], fabric);
   m.box([-2.02, 0.54, sofaZ + 0.86], [0.92, 0.24, 0.18], fabric);
@@ -191,6 +191,7 @@ export function createLivingRoom(seed = 1): World {
     maxX: shelfX + shelfW / 2,
     minZ: -hd,
     maxZ: -hd + shelfD,
+    name: 'the bookshelf',
   });
 
   // ---- plant in the far-left corner
@@ -198,7 +199,7 @@ export function createLivingRoom(seed = 1): World {
     [-2.08, 0.17, -1.7],
     [0.34, 0.34, 0.34],
     { texture: 'ceramic', tint: hex('#d9cbb5') },
-    { solid: true, yaw: 0.2 },
+    { solid: true, yaw: 0.2, name: 'the plant' },
   );
   m.box([-2.08, 0.62, -1.7], [0.025, 0.6, 0.025], {
     texture: 'leaves',
@@ -226,7 +227,7 @@ export function createLivingRoom(seed = 1): World {
     tint: hex('#ffd9a0'),
     emissive: 2.2,
   });
-  m.obstacles.push({ minX: -2.3, maxX: -2.0, minZ: -1.0, maxZ: -0.7 });
+  m.obstacles.push({ minX: -2.3, maxX: -2.0, minZ: -1.0, maxZ: -0.7, name: 'the floor lamp' });
 
   // ---- desk under the window, with a laptop
   const deskX = 2.12,
@@ -236,7 +237,13 @@ export function createLivingRoom(seed = 1): World {
   m.box([deskX - 0.3, 0.36, deskZ + 0.62], [0.04, 0.72, 0.04], metal);
   m.box([deskX + 0.3, 0.36, deskZ - 0.62], [0.04, 0.72, 0.04], metal);
   m.box([deskX + 0.3, 0.36, deskZ + 0.62], [0.04, 0.72, 0.04], metal);
-  m.obstacles.push({ minX: deskX - 0.35, maxX: hw, minZ: deskZ - 0.68, maxZ: deskZ + 0.68 });
+  m.obstacles.push({
+    minX: deskX - 0.35,
+    maxX: hw,
+    minZ: deskZ - 0.68,
+    maxZ: deskZ + 0.68,
+    name: 'the desk',
+  });
   m.box([deskX + 0.02, 0.757, deskZ - 0.1], [0.23, 0.014, 0.33], metal); // laptop base
   m.box([deskX + 0.14, 0.87, deskZ - 0.1], [0.012, 0.215, 0.33], metal, {
     faces: { nx: { texture: 'screen', emissive: 1.3 } },
@@ -257,7 +264,7 @@ export function createLivingRoom(seed = 1): World {
   m.box([-1.3, 2.08, hd - 0.015], [1.02, 0.07, 0.03], white, onNearWall);
   m.box([-1.78, 1.02, hd - 0.015], [0.06, 2.04, 0.03], white, onNearWall);
   m.box([-0.82, 1.02, hd - 0.015], [0.06, 2.04, 0.03], white, onNearWall);
-  m.box([1.1, 0.4, hd - 0.22], [1.5, 0.8, 0.42], walnut, { solid: true });
+  m.box([1.1, 0.4, hd - 0.22], [1.5, 0.8, 0.42], walnut, { solid: true, name: 'the sideboard' });
   m.box([0.7, 0.86, hd - 0.22], [0.2, 0.12, 0.2], { texture: 'ceramic', tint: hex('#e07a5f') });
   m.box([1.45, 0.83, hd - 0.2], [0.32, 0.06, 0.24], { texture: 'books', repeat: 0.6 });
   framed(

@@ -90,6 +90,8 @@ export interface BoxOptions {
   skip?: ('px' | 'nx' | 'py' | 'ny' | 'pz' | 'nz')[];
   /** Whether the wearer must walk around it. */
   solid?: boolean;
+  /** For a solid box: what it is, as one would say it in a sentence ("the sofa"). */
+  name?: string;
 }
 
 /** Accumulates quads and boxes into one mesh. */
@@ -164,6 +166,7 @@ export class MeshBuilder {
         maxX: center[0] + ex,
         minZ: center[2] - ez,
         maxZ: center[2] + ez,
+        ...(options.name ? { name: options.name } : {}),
       });
     }
     return this;

@@ -134,6 +134,8 @@ export class HeadsetRuntime implements XRRuntime, AppClient {
   /** Frames the page was woken for, and frames it handed a picture back for, in this session. */
   framesBegun = 0;
   framesSubmitted = 0;
+  /** When this session started, in the headset's time, ns. */
+  sessionStartNs = 0;
 
   constructor(
     readonly headset: Headset,
@@ -353,6 +355,7 @@ export class HeadsetRuntime implements XRRuntime, AppClient {
     this.jointsGranted = info?.features.includes('hand-tracking') ?? false;
     this.framesBegun = 0;
     this.framesSubmitted = 0;
+    this.sessionStartNs = h.nowNs;
 
     // The origin is fixed as soon as the tracker knows where the head is.
     this.originPending = true;

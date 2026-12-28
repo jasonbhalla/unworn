@@ -127,7 +127,10 @@ space as the page uses it now, and results name it `local-floor, moved by the pa
 
 **The wearer is a body, not a camera.** The head turns about the neck with limits on how fast, the
 hands hang from shoulders and reach only an arm's length, and walking stops short of walls and
-furniture (`walk` says so with `"blocked": true`). To put the head somewhere, walk there.
+furniture: `walk` says so with `"blocked": true` and names what was in the way (`"blockedBy": "the
+table"`). The room is solid on every device, also on `virtual-reality`, whose wearer sees nothing of
+it; a walk goes in a straight line, and `room` gives the footprint of each thing that stands on the
+floor, to plan a way round. To put the head somewhere, walk there.
 
 **Errors come to you.** What the page writes to its console as an error, and what it throws, is
 added to the result of whichever command was running (`pageErrors`); `console` returns the log.
@@ -148,12 +151,12 @@ JSON Schema.
 | `enter_xr`           | Start the page's XR session by clicking its button, found by its name or its words; `--text` or `--selector` names another.                                                                                                                                         |
 | `exit_xr`            | End the session from the device's side.                                                                                                                                                                                                                             |
 | `status`             | The session, head, what the wearer is looking at, the kind of input, hands (what each holds, its shape, whether the headset tracks it), eyes, tracking error, registration, timing, stage switches and the room, as numbers.                                        |
-| `room`               | The simulated room in the page's coordinates: its named places, and its flat surfaces (floor, walls, table tops) as rectangles.                                                                                                                                     |
+| `room`               | The simulated room in the page's coordinates: its named places, its flat surfaces (floor, walls, table tops) as rectangles, and the footprint on the floor of everything the wearer must walk round (`furniture`).                                                  |
 | `locate`             | Where a point is in the picture of the wearer's view: `--target x,y,z` gives its pixel, whether the wearer can see that place, how far it is, and what of the room is in front of it. Nothing moves.                                                                |
 | `wait`               | Let simulated time pass.                                                                                                                                                                                                                                            |
 | `look`               | Turn the head by an angle: `--yaw` (left is positive) and `--pitch` (up is positive), in degrees.                                                                                                                                                                   |
 | `look_at`            | Turn the head to look at a point: `--target x,y,z`. The result says what of the room is then in the middle of the view, and at which pixel of the picture the point is (`target.pixel`).                                                                            |
-| `walk`               | Walk by a distance (`--forward`, `--right`) or to a point on the floor (`--to x,z`).                                                                                                                                                                                |
+| `walk`               | Walk in a straight line by a distance (`--forward`, `--right`) or to a point on the floor (`--to x,z`). Stopped short, the result says by what (`blockedBy`).                                                                                                       |
 | `set_height`         | Crouch or stand: `--eye-height 1.05`, metres above the floor.                                                                                                                                                                                                       |
 | `shake_head`         | Shake or nod quickly (`--axis yaw` or `pitch`), and report how well content stayed in place.                                                                                                                                                                        |
 | `point`              | Aim a controller, or an empty hand, at what is seen at a pixel of the wearer's view (`--pixel x,y`) or at a point (`--target x,y,z`), and keep it there.                                                                                                            |

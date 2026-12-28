@@ -188,9 +188,43 @@ describe('the commands', () => {
     const result = (await runCommand(t, 'walk', { forward: 15 })) as {
       blocked: boolean;
       shortByMetres: number;
+      blockedBy?: string;
+      note?: string;
     };
     expect(result.blocked).toBe(true);
     expect(result.shortByMetres).toBeGreaterThan(5);
+    expect(result.blockedBy).toBeDefined();
+    expect(result.note).toContain(`${result.blockedBy} is in the way`);
+  });
+
+  it('name the furniture that stopped a walk, and give its footprint with the room', async () => {
+    const t = target();
+    type Room = {
+      floor: [number, number][];
+      furniture: { name: string; corners: [number, number][] }[];
+    };
+    const room = (await runCommand(t, 'room')) as Room;
+    expect(room.floor).toHaveLength(4);
+    expect(room.furniture.map((thing) => thing.name)).toEqual(
+      expect.arrayContaining(['the table', 'the sofa', 'the bookshelf', 'the desk']),
+    );
+    // Straight at the middle of the sofa, from wherever the wearer stands.
+    const sofa = room.furniture.find((thing) => thing.name === 'the sofa')!;
+    const middle = [0, 1].map((i) => sofa.corners.reduce((sum, c) => sum + c[i]!, 0) / 4);
+    const result = (await runCommand(t, 'walk', { to: middle })) as {
+      blocked: boolean;
+      blockedBy?: string;
+      note?: string;
+      head: { position: number[] };
+    };
+    expect(result.blocked).toBe(true);
+    expect(result.blockedBy).toBe('the sofa');
+    expect(result.note).toContain('the sofa is in the way');
+    // A walk that arrives says none of this.
+    const free = (await runCommand(t, 'walk', { forward: -0.3 })) as Record<string, unknown>;
+    expect(free.blocked).toBe(false);
+    expect(free.blockedBy).toBeUndefined();
+    expect(free.note).toBeUndefined();
   });
 
   it('point a controller at a point and click', async () => {

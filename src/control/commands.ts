@@ -34,7 +34,7 @@ import { pose, quat, v3 } from '../math/index.js';
 import type { Pose, Vec3 } from '../math/index.js';
 import { HAND_SHAPES, type HandShape } from '../sim/hand-model.js';
 import { CONTROLLER_BUTTONS, type ControllerButton, type Handedness } from '../sim/hands.js';
-import { EYE_RANGE } from '../sim/wearer.js';
+import { EYE_RANGE, type FloorObstacle } from '../sim/wearer.js';
 import { s, validate, type ObjectSchema } from './schema.js';
 
 /** What the commands act on. */
@@ -366,7 +366,9 @@ export function status(t: ControlTarget) {
           referenceSpace: appSpace(t),
           framesBegun: runtime?.framesBegun ?? 0,
           framesSubmitted: runtime?.framesSubmitted ?? 0,
-          appFramesPerSecond: timing.appFps,
+          // The frames of the last second: null until the session has run for one.
+          appFramesPerSecond:
+            runtime && h.nowNs - runtime.sessionStartNs >= 1e9 ? timing.appFps : null,
           repeatedFrames: round(timing.repeatedFraction),
         }
       : null,
@@ -479,8 +481,69 @@ function roomState(t: ControlTarget) {
       right: turned(plane.right),
       up: turned(plane.up),
     })),
+    // Where the wearer can walk: the floor inside the walls, less what stands on it. Each is
+    // four corners [x, z], as "walk --to" takes a point.
+    floor: footprint(frame, h.world.bounds),
+    furniture: h.world.obstacles.map((o) => ({
+      name: o.name ?? 'a piece of furniture',
+      corners: footprint(frame, o),
+    })),
     height: round(h.world.height),
   };
+}
+
+/** The corners of a rectangle on the floor of the room, [x, z] each, in the page's coordinates. */
+function footprint(appFromWorld: Pose, o: FloorObstacle): [number, number][] {
+  const corners: [number, number][] = [
+    [o.minX, o.minZ],
+    [o.maxX, o.minZ],
+    [o.maxX, o.maxZ],
+    [o.minX, o.maxZ],
+  ];
+  return corners.map(([x, z]) => {
+    const p = pose.transformPoint(appFromWorld, [x, 0, z]);
+    return [round(p[0]), round(p[2])];
+  });
+}
+
+/**
+ * What stopped a walk that ended short of the point (x, z) of the room it was sent to: the
+ * furniture or the wall the body has come to rest against on that side, or null if nothing is
+ * that near.
+ */
+function inTheWay(t: ControlTarget, x: number, z: number): string | null {
+  const h = t.headset;
+  const { x: bx, z: bz } = h.wearer.stance;
+  // The body comes to rest a little short of touching.
+  const reach = h.wearer.config.bodyRadius + 0.2;
+  const dx = x - bx,
+    dz = z - bz;
+  const far = Math.hypot(dx, dz);
+  if (far < 1e-6) return null;
+  let best: { name: string; gap: number } | null = null;
+  // (px, pz) is the point of the thing that is nearest to the body.
+  const consider = (name: string, px: number, pz: number) => {
+    const gx = px - bx,
+      gz = pz - bz;
+    const gap = Math.hypot(gx, gz);
+    // Only what is on the side the wearer was going.
+    if (gap > reach || gx * dx + gz * dz <= 0) return;
+    if (!best || gap < best.gap) best = { name, gap };
+  };
+  const within = (v: number, min: number, max: number) => Math.min(max, Math.max(min, v));
+  for (const o of h.world.obstacles) {
+    consider(
+      o.name ?? 'a piece of furniture',
+      within(bx, o.minX, o.maxX),
+      within(bz, o.minZ, o.maxZ),
+    );
+  }
+  const b = h.world.bounds;
+  consider('a wall', b.minX, bz);
+  consider('a wall', b.maxX, bz);
+  consider('a wall', bx, b.minZ);
+  consider('a wall', bx, b.maxZ);
+  return (best as { name: string } | null)?.name ?? null;
 }
 
 /** How far round from the way the wearer faces a point is, degrees, ignoring height. */
@@ -720,7 +783,7 @@ export const commands: readonly CommandDefinition[] = [
     name: 'status',
     summary: 'Read the state of the headset, the wearer and the session.',
     details:
-      'Returns the simulated time, the device and the kind of input it has ("input": controllers, hands or gaze-pinch), the XR session (mode and frame counts), where the head and the hands are (in the page\'s WebXR coordinates when there is a session), for each hand what it holds, its shape if it is empty, whether the headset tracks it and whether it sees a pinch, what of the room is in the middle of the wearer\'s view ("gaze"), where the eyes look ("eyes"), the head tracker\'s error, how far virtual content is from its mark, the timing of the display path, the stage switches and the room.',
+      'Returns the simulated time, the device and the kind of input it has ("input": controllers, hands or gaze-pinch), the XR session (mode, frame counts and "appFramesPerSecond", the frames the page finished in the last second of simulated time, which is null until the session has run for a second), where the head and the hands are (in the page\'s WebXR coordinates when there is a session), for each hand what it holds, its shape if it is empty, whether the headset tracks it and whether it sees a pinch, what of the room is in the middle of the wearer\'s view ("gaze"), where the eyes look ("eyes"), the head tracker\'s error, how far virtual content is from its mark, the timing of the display path, the stage switches and the room.',
     params: s.object({}),
     readOnly: true,
     run: (t) => status(t),
@@ -729,7 +792,7 @@ export const commands: readonly CommandDefinition[] = [
     name: 'room',
     summary: 'Describe the room the wearer stands in: its surfaces and named places.',
     details:
-      'The simulated room is what a see-through device shows behind the page\'s content, and what its hit tests, planes and depth come from. Returns the named places ("anchors") and the flat surfaces that have names (the floor, the ceiling, the walls, table tops), each as a rectangle: center ± right ± up, facing along its normal. Everything is in the page\'s coordinates ("space" names them), so a surface\'s height can be compared with where the page put something. On a virtual-reality device the wearer sees nothing of this room: it only decides where they can walk.',
+      'The simulated room is what a see-through device shows behind the page\'s content, and what its hit tests, planes and depth come from. Returns the named places ("anchors") and the flat surfaces that have names (the floor, the ceiling, the walls, table tops), each as a rectangle: center ± right ± up, facing along its normal. Everything is in the page\'s coordinates ("space" names them), so a surface\'s height can be compared with where the page put something. "floor" and "furniture" say where the wearer can walk: the floor inside the walls, and the footprint of each thing that stands on it, as four corners [x, z]. On a virtual-reality device the wearer sees nothing of this room: it only decides where they can walk.',
     params: s.object({}),
     readOnly: true,
     run: (t) => roomState(t),
@@ -889,7 +952,7 @@ export const commands: readonly CommandDefinition[] = [
     name: 'walk',
     summary: 'Walk across the floor.',
     details:
-      'Either by a distance relative to where the wearer faces (forward and right, in metres; negative for back and left), or to a point on the floor (to: [x, z]). The wearer stops short of walls and furniture: the result says where they ended up, and "blocked" is true if that is not where they were sent.',
+      'Either by a distance relative to where the wearer faces (forward and right, in metres; negative for back and left), or to a point on the floor (to: [x, z]). The wearer walks in a straight line and stops short of walls and furniture: the result says where they ended up, "blocked" is true if that is not where they were sent, and "blockedBy" names what was in the way ("the table", "a wall"). The room is solid on every device, also on one whose wearer sees nothing of it; "room" gives the footprint of what stands on the floor.',
     params: s.object({
       forward: s.number('Metres to walk the way the wearer faces. Negative walks backwards.', {
         minimum: -20,
@@ -934,7 +997,23 @@ export const commands: readonly CommandDefinition[] = [
       const elapsedMs = await settle(t);
       const end = wearer.stance;
       const short = Math.hypot(end.x - x, end.z - z);
-      return { ...moved(t, elapsedMs), blocked: short > 0.05, shortByMetres: round(short) };
+      const blocked = short > 0.05;
+      if (!blocked) return { ...moved(t, elapsedMs), blocked, shortByMetres: round(short) };
+      const by = inTheWay(t, x, z);
+      const unseen =
+        t.headset.profile.seeThrough === 'none'
+          ? ' This device shows the wearer nothing of the room they stand in, but its walls and furniture are there all the same.'
+          : '';
+      return {
+        ...moved(t, elapsedMs),
+        blocked,
+        shortByMetres: round(short),
+        ...(by ? { blockedBy: by } : {}),
+        note:
+          `The wearer stopped ${round(short, 2)} m short of where they were sent` +
+          (by ? `: ${by} is in the way.` : '.') +
+          ` A walk goes in a straight line and does not find its way round things: "room" gives the floor and the footprint of everything that stands on it ("furniture").${unseen}`,
+      };
     },
   },
   {

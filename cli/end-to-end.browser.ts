@@ -663,6 +663,21 @@ describe('opening pages', () => {
     }
   });
 
+  it('reports the frames of the last second only once the session has run for one', async () => {
+    const page = await open({ device: 'virtual-reality' });
+    try {
+      await page.enterXR();
+      const early = (await page.command('status')) as Record<string, any>;
+      expect(early.session.framesSubmitted).toBeGreaterThan(0);
+      expect(early.session.appFramesPerSecond).toBeNull();
+      await page.command('wait', { ms: 1000 });
+      const later = (await page.command('status')) as Record<string, any>;
+      expect(later.session.appFramesPerSecond).toBeGreaterThan(10);
+    } finally {
+      await page.close();
+    }
+  });
+
   it('finds the button by its words or a selector, and lists the buttons when it cannot', async () => {
     const page = await open({ device: 'mixed-reality' });
     try {

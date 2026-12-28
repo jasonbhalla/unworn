@@ -28,6 +28,13 @@ versions will follow [Semantic Versioning](https://semver.org/) once there is a 
 - `RuntimeSubmission` has optional `canvasWidth`, `canvasHeight` and `alphaRegion`, and `XRRuntime`
   an optional `keepsPicture(frame)`. A runtime of your own must read the frame's alpha from
   `alphaRegion` when it is given, and take the picture inside `submit()`.
+- `walk` that is stopped short names what was in the way (`blockedBy`: "the table", "a wall") and
+  says in a `note` that a walk goes in a straight line and that the room is solid on every device.
+  `room` gives the floor and the footprint of each thing that stands on it (`floor`, `furniture`),
+  as corners `[x, z]`.
+- `status` gives `session.appFramesPerSecond` as `null` until the session has run for a second of
+  simulated time. It counted the frames of a second that had not passed yet (9 just after
+  entering).
 - `click`, `point` and `look_eyes` with a pixel in the black part of the picture, outside what the
   lens shows, say so in a `note`. They aimed along it without a word before.
 - The commands take and give points in the reference space the page asks the viewer's pose in
