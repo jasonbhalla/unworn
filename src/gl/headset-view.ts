@@ -12,6 +12,7 @@
 import { m3, m4, pose, quat } from '../math/index.js';
 import type { FovTangents } from '../display/profile.js';
 import {
+  NO_DEPTH_DISTANCE,
   relativeRotation,
   type AppFrame,
   type EyeGeometry,
@@ -22,6 +23,7 @@ import {
 } from '../headset/headset.js';
 import { CapturePass, type CaptureRect, type ImageSource } from './capture.js';
 import { ComposePass, EyePass, MAX_EYE_SAMPLES, PresentPass } from './compositor.js';
+import { DepthSensorPass, VideoWarpPass } from './depth.js';
 import { FullscreenPass, RenderTarget, type GL } from './gl.js';
 import { Holograms } from './holograms.js';
 import { OutsideView, defaultOrbit, type OrbitCamera } from './outside-view.js';
@@ -44,6 +46,10 @@ interface EyeResources {
   geometry: EyeGeometry;
   eyeBuffers: RenderTarget[];
   video: RenderTarget[];
+  /** The depth image taken with each video frame, packed into a colour. */
+  depth: RenderTarget[];
+  /** The video as the compositor corrected it with that depth, for each panel image. */
+  warped: RenderTarget[];
   panels: RenderTarget[];
   direct: RenderTarget | null;
 }
@@ -54,6 +60,7 @@ const FAR = 60;
 const APP_SLOTS = 4;
 const VIDEO_SLOTS = 4;
 const PANEL_SLOTS = 2;
+const IDENTITY3 = [1, 0, 0, 0, 1, 0, 0, 0, 1];
 
 function projectionFor(fov: FovTangents) {
   return m4.perspectiveFromTangents(fov.left, fov.right, fov.up, fov.down, NEAR, FAR);
@@ -97,6 +104,8 @@ export class HeadsetView {
   private readonly eyePass: EyePass;
   private readonly presentPass: PresentPass;
   private readonly capturePass: CapturePass;
+  private readonly depthSensorPass: DepthSensorPass;
+  private readonly videoWarpPass: VideoWarpPass;
   private readonly eyes: EyeResources[];
   private readonly appSlots = new Slots<AppFrame>(APP_SLOTS);
   private readonly videoSlots = new Slots<VideoFrame>(VIDEO_SLOTS);
@@ -118,6 +127,8 @@ export class HeadsetView {
     this.eyePass = new EyePass(gl, pass);
     this.presentPass = new PresentPass(gl, pass);
     this.capturePass = new CapturePass(gl, pass);
+    this.depthSensorPass = new DepthSensorPass(gl, pass);
+    this.videoWarpPass = new VideoWarpPass(gl);
     const a = world.anchors;
     this.holograms = new Holograms(gl, {
       tableTop: a.tableTop,
@@ -131,6 +142,8 @@ export class HeadsetView {
 
     const target = (width: number, height: number, depth: boolean) =>
       new RenderTarget(gl, width, height, 'srgb8', depth);
+    const passthrough = profile.seeThrough === 'passthrough';
+    const sensor = passthrough ? profile.passthrough.depth : null;
     this.eyes = headset.eyes.map((geometry) => ({
       geometry,
       eyeBuffers: Array.from({ length: APP_SLOTS }, () =>
@@ -142,6 +155,17 @@ export class HeadsetView {
               target(profile.passthrough.width, profile.passthrough.height, true),
             )
           : [],
+      depth: sensor
+        ? Array.from(
+            { length: VIDEO_SLOTS },
+            () => new RenderTarget(gl, sensor.width, sensor.height, 'rgba8', false),
+          )
+        : [],
+      warped: sensor
+        ? Array.from({ length: PANEL_SLOTS }, () =>
+            target(profile.passthrough.width, profile.passthrough.height, true),
+          )
+        : [],
       panels: Array.from({ length: PANEL_SLOTS }, () =>
         target(profile.display.width, profile.display.height, false),
       ),
@@ -251,19 +275,26 @@ export class HeadsetView {
       h.newestVideo(h.nowNs),
     ]);
     const gl = this.gl;
+    const sensor = h.profile.passthrough.depth;
     for (const eye of this.activeEyes()) {
       eye.video[slot].bind();
       gl.depthMask(true);
       gl.clearColor(0, 0, 0, 1);
       gl.clearDepth(1);
       gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
-      // The cameras are modelled at the eyes. (Real devices mount them a few
-      // centimetres away and correct for it; that correction is a later stage.)
-      const worldFromEye = pose.compose(frame.truePose, eye.geometry.headFromEye);
+      // Each camera films from where it is mounted, which is not where the eye is.
+      const worldFromCamera = pose.compose(frame.truePose, eye.geometry.headFromCamera);
       this.worldRenderer.render(
-        pose.toInverseMat4(worldFromEye),
+        pose.toInverseMat4(worldFromCamera),
         projectionFor(eye.geometry.renderFov),
       );
+      // The depth sensor's image of the same exposure.
+      const depth = frame.depth?.[this.eyes.indexOf(eye)];
+      const sceneDepth = eye.video[slot].depth;
+      if (sensor && depth && sceneDepth) {
+        eye.depth[slot].bind();
+        this.depthSensorPass.draw(sceneDepth, NEAR, FAR, sensor, depth.key);
+      }
     }
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
     return slot;
@@ -276,7 +307,28 @@ export class HeadsetView {
     const appSlot = panel.app ? this.appSlot(panel.app) : -1;
     const videoSlot = panel.video ? this.videoSlot(panel.video) : -1;
     const slot = this.panelSlots.assign(panel, [h.frontPanel, h.backPanel]);
+    const sensor = h.profile.passthrough.depth;
+    const corrected = panel.video !== null && panel.videoDepth && sensor !== null;
     for (const eye of this.activeEyes()) {
+      if (corrected && sensor) {
+        // The video, each part moved by its distance to where the eye will see it.
+        const eyeFromCamera = pose.compose(
+          pose.inverse(eye.geometry.headFromEye),
+          pose.compose(panel.displayFromVideo, eye.geometry.headFromCamera),
+        );
+        eye.warped[slot].bind();
+        this.videoWarpPass.draw({
+          video: eye.video[videoSlot].color,
+          depth: eye.depth[videoSlot].color,
+          width: sensor.width,
+          height: sensor.height,
+          cameraFov: eye.geometry.renderFov,
+          outputFov: eye.geometry.renderFov,
+          rotation: m3.fromQuat(eyeFromCamera.q, m3.mat3()),
+          translation: eyeFromCamera.p,
+          far: NO_DEPTH_DISTANCE,
+        });
+      }
       eye.panels[slot].bind();
       this.composePass.draw({
         lens: h.profile.display.lens,
@@ -291,11 +343,13 @@ export class HeadsetView {
             }
           : null,
         video: panel.video
-          ? {
-              texture: eye.video[videoSlot].color,
-              fov: eye.geometry.renderFov,
-              rotation: panel.videoRotation,
-            }
+          ? corrected
+            ? { texture: eye.warped[slot].color, fov: eye.geometry.renderFov, rotation: IDENTITY3 }
+            : {
+                texture: eye.video[videoSlot].color,
+                fov: eye.geometry.renderFov,
+                rotation: panel.videoRotation,
+              }
           : null,
       });
     }
@@ -318,10 +372,19 @@ export class HeadsetView {
   /** Free the GPU memory this view holds. */
   dispose(): void {
     for (const eye of this.eyes) {
-      for (const t of [...eye.eyeBuffers, ...eye.video, ...eye.panels]) t.dispose();
+      for (const t of [
+        ...eye.eyeBuffers,
+        ...eye.video,
+        ...eye.depth,
+        ...eye.warped,
+        ...eye.panels,
+      ]) {
+        t.dispose();
+      }
       eye.direct?.dispose();
     }
     this.capturePass.dispose();
+    this.videoWarpPass.dispose();
     this.outside.dispose();
   }
 
@@ -504,6 +567,26 @@ export class HeadsetView {
     const video = this.headset.newestVideo(this.headset.nowNs);
     if (!video) return;
     this.present(this.eye(eyeName).video[this.videoSlot(video)].color, viewport, 'color');
+  }
+
+  /**
+   * Draw the depth image that came with the newest passthrough video frame,
+   * for one eye's camera: near is warm, far is cool, black is no reading.
+   */
+  drawDepth(eyeName: EyeName, viewport: Viewport): void {
+    const video = this.headset.newestVideo(this.headset.nowNs);
+    const sensor = this.headset.profile.passthrough.depth;
+    const eye = this.eye(eyeName);
+    if (!video || !sensor || eye.depth.length === 0) return;
+    this.toScreen(viewport);
+    this.presentPass.draw(
+      eye.depth[this.videoSlot(video)].color,
+      'depth',
+      true,
+      [0, 0, 1, 1],
+      [0.5, Math.min(sensor.maxRange, 5)],
+    );
+    this.gl.disable(this.gl.SCISSOR_TEST);
   }
 
   private present(

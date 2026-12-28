@@ -54,16 +54,35 @@ in arcminutes (60 to a degree; the full moon is about 30 across).
 
 | Configuration                              | Virtual object off its mark | Room off from reality |
 | ------------------------------------------ | --------------------------: | --------------------: |
-| Every stage on                             |                        5.3′ |                  5.3′ |
-| No pose prediction                         |                        2.4′ |                   31′ |
-| No reprojection of the camera video        |                        127′ |                  127′ |
-| App at 30 frames a second                  |                        3.0′ |                  5.3′ |
-| App at 30 frames a second, no reprojection |                         74′ |                  5.3′ |
+| Every stage on                             |                        0.1′ |                  0.6′ |
+| No depth correction of the camera video    |                         18′ |                   18′ |
+| No pose prediction                         |                        1.7′ |                   26′ |
+| No reprojection of the camera video        |                        126′ |                  126′ |
+| App at 30 frames a second                  |                        2.4′ |                  0.6′ |
+| App at 30 frames a second, no reprojection |                         74′ |                  0.6′ |
 
-The 5′ left with every stage on (3 mm at the object's distance of 2 m) are one effect. A head turns
-about the top of the neck, not about the eyes, so a shake carries the cameras sideways; the video is
-corrected for the head's rotation, and not yet for its change of position, which needs depth. On
-the virtual-reality headset, which has no cameras to wait for, the same shake leaves 0.6′.
+With every stage on, the object is nearer its mark than the room is to reality: the app's frame and
+the camera video are both re-aimed for the same predicted pose just before they are shown, so what
+is left of the prediction's error moves them together. On the virtual-reality headset, where there
+is no video and the object is judged against the real room, the same shake leaves 0.6′.
+
+**Depth correction** is what holds the room in place when the head does more than turn. No camera
+can be where the eye is: these sit 47 mm away, in front of the eyes and a little below. A head
+turns about the top of the neck, so a shake carries them sideways, and a walk carries them 25 mm
+in the time the video takes to reach the eye. Turning the picture cannot make up for any of that,
+because near things shift more than far ones. So a depth sensor measures how far away each part of
+the video is (128 × 128 readings a frame, with noise that grows to 12 mm at 2 m), and the
+compositor moves each part to where the eye will see it:
+
+| The wearer            | Without depth correction | With it |
+| --------------------- | -----------------------: | ------: |
+| stands still          |                      11′ |  < 0.1′ |
+| shakes their head     |                      18′ |  < 0.1′ |
+| walks at 1 m a second |                      21′ |  < 0.1′ |
+
+These are how far the virtual object is off its mark. Without the correction the room is off from
+reality by the same amounts; with it, by 0.6′ in the shake and under 0.1′ otherwise. The depth
+image is in the explorer under "Along the way", and the correction is a switch like the others.
 
 These numbers isolate the display path: they are measured with perfect head tracking (the stand-in),
 and a real tracker adds its own error ([below](#the-head-tracker)). They come from the test suite
@@ -143,10 +162,11 @@ and without it, and what it cannot do; so far it has been measured on rendered v
 planes only.
 
 **In the headset.** `new Headset({ tracking: 'vio' })`, or the Head tracking menu in the explorer
-(`?tracker=vio`), runs the filter as the headset's head tracker ([`src/headset/vio-tracker.ts`](src/headset/vio-tracker.ts)). An inertial sensor rides on
-the wearer's head and reports what a real one would, 1000 times a second, with its noise and
-biases; a stereo pair of tracking cameras exposes 30 times a second, and what they follow reaches
-the filter 15 ms later. The tracker needs the head still for half a second to start, shows no
+(`?tracker=vio`), runs the filter as the headset's head tracker
+([`src/headset/vio-tracker.ts`](src/headset/vio-tracker.ts)). An inertial sensor rides on the
+wearer's head and reports what a real one would, 1000 times a second, with its noise and biases; a
+stereo pair of tracking cameras exposes 30 times a second, and what they follow reaches the filter
+15 ms later. The tracker needs the head still for half a second to start, shows no
 virtual content until it has, and from then on every pose the compositor and the app use is its
 own estimate, so its error is in the picture and in the measurements.
 
@@ -168,11 +188,14 @@ once, when tracking starts, so that the demo's content has a place to be.
 ## Roadmap
 
 - [x] **Display pipeline.** Wearer and room simulation, passthrough video, app frames, pose
-      prediction, reprojection, lens distortion and chromatic aberration correction, low
-      persistence, device profiles (mixed-reality headset, virtual-reality headset, see-through
+      prediction, reprojection, depth correction, lens distortion and chromatic aberration
+      correction, low persistence, device profiles (mixed-reality headset, virtual-reality headset, see-through
       glasses), registration and latency measurement.
-- [ ] **Depth-based reprojection.** Correct the camera video for the head's change of position
-      and for cameras that are not at the eyes.
+- [ ] **Depth.** Done: see-through cameras mounted away from the eyes, a simulated depth sensor,
+      and a compositor that moves each part of the camera video by its distance to where the eye
+      would see it. To come: the depth image offered to apps through WebXR, so that real things
+      can hide virtual ones; correcting the app's own frames for position; the wearer's hands in
+      the camera video.
 - [ ] **Explorer.** Done: switches for every stage, live measurements, scripted head motion, slow
       motion, three devices, the room seen from outside with the wearer and their hands in it, a
       choice between perfect tracking and the headset's own tracker with what it follows. To come:

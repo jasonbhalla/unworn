@@ -13,9 +13,21 @@ versions will follow [Semantic Versioning](https://semver.org/) once there is a 
   with passthrough changes accordingly (the cameras' travel is not corrected without depth); the
   README and `docs/display-pipeline.md` have the new figures.
 - The stand-in head tracker predicts with constant acceleration.
+- The see-through cameras of the mixed-reality headset are no longer at the eyes: each sits 45 mm
+  in front of its eye and 15 mm below it (`passthrough.cameraOffset` in the device profile).
+- Registration is measured at the `tableTop` anchor itself, on the table's surface, where it was
+  20 cm above it: with video passthrough the virtual point is compared with a real surface as the
+  video shows it.
 
 ### Added
 
+- Depth correction of the camera video. A simulated depth sensor (`src/sim/depth-camera.ts`:
+  128 × 128 readings in whole millimetres, noise that grows with distance, a range limit) gives the
+  compositor a depth image with every video frame, and the compositor moves each part of the video
+  to where the eye will see it (`src/gl/depth.ts`), which corrects for where the cameras are and
+  for how far the head has travelled since the exposure. A new switch, `depthReprojection`, turns
+  it off; the explorer shows the depth image. Standing, shaking the head or walking, a virtual
+  object 2 m away is 11 to 21′ off its mark without it and 0.1′ with it.
 - A WebXR device. `src/webxr/` implements the WebXR Device API (sessions, frames, reference spaces,
   views, input sources and gamepads, hit testing, hand input) from the specifications, with no
   dependencies; `HeadsetRuntime` makes the simulated headset its device; `install()` in

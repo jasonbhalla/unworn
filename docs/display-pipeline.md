@@ -42,6 +42,8 @@ Times are for the default profile (`mixedRealityHeadset`): a 90 Hz panel, so a r
    - **Reprojection.** It turns that direction from the newly predicted head pose back to the pose
      each layer was drawn or filmed at, and looks the colour up there. Both layers are thereby
      redrawn as if made for the newest pose.
+   - **Depth correction.** Before that, the camera video is redrawn as the eye would see it from
+     where it will be, each part moved according to its distance, which comes from a depth sensor.
 4. **The panel lights up**, either for a short flash in each refresh (low persistence) or for the
    whole refresh.
 
@@ -52,6 +54,7 @@ The stages are switches on `Headset.switches`:
 | `prediction`        | Poses are the latest known, not predicted to the moment of display | The whole picture trails the head by the remaining delay                       |
 | `reprojection`      | The app's frame is shown as drawn                                  | Virtual objects slide and judder when the head turns, worse if the app is slow |
 | `videoReprojection` | The camera video is shown as filmed                                | The room itself swims when the head turns                                      |
+| `depthReprojection` | The camera video is turned, but taken for what the eye saw         | Near things sit out of place; the room trails behind when the head travels     |
 | `lensCorrection`    | The image is not pre-distorted                                     | Straight lines bow inward; the picture stretches toward the edges              |
 | `chromaCorrection`  | One correction for all colours                                     | Red and blue fringes that grow toward the edges                                |
 | `lowPersistence`    | The panel stays lit for the whole refresh                          | Everything smears while the head turns                                         |
@@ -83,21 +86,83 @@ d_layer = R(layer ← display) d_display
 
 Rotation is what matters most, because the head rotates quickly and a rotation moves everything by
 the same angle. It does not correct for the head's translation, which shifts near things more than
-far ones, so near objects still show a small error when the head moves sideways. Correcting that
-needs depth (positional reprojection) and is not implemented yet.
+far ones. For the app's frame that is a small matter, because the app draws for the predicted
+pose, position included, and little is left to correct; correcting it would need the app's depth
+buffer and is not implemented.
 
-For passthrough the video is reprojected the same way, from the pose the tracker reported at
-exposure. The cameras are modelled at the eye positions; real devices mount them a few centimetres
-in front and must also correct for that offset, which needs depth as well and is also not
-implemented yet.
+For the camera video it is not a small matter, and the next section is about it.
 
-The missing correction for position is what limits passthrough here. The simulated wearer's head
-turns about the top of the neck, 8 cm behind the eyes and 7.5 cm below them, so a head shake at 190
-degrees a second carries the cameras sideways at up to 0.27 m/s. The video is 20 to 30 ms old when
-it is shown, by which time the cameras have travelled several millimetres, and the room appears
-where it was seen from, not where the eyes now are: about 5 arcminutes off for a point 2 m away.
-Virtual content is not affected in the same way, because the app draws for the predicted pose,
-position included; on a device without cameras the same shake leaves 0.6 arcminutes.
+## Depth correction of the camera video
+
+The video shows the room from where the cameras were when they took it. That differs from where
+the eyes are when it is shown in two ways.
+
+- **The cameras are not at the eyes.** In the default profile each sits 45 mm in front of its eye
+  and 15 mm below it (`passthrough.cameraOffset`). Shown unchanged, the video puts a point 2 m
+  away about 10 arcminutes out of place, and nearer things further.
+- **The head travels.** The video is 20 to 30 ms old when it is shown. A head turns about the top
+  of the neck, 8 cm behind the eyes and 7.5 cm below them, so a shake at 190 degrees a second
+  carries the cameras sideways at up to 0.27 m/s; a walk carries them at 1 m/s, which is 25 mm in
+  that time.
+
+Both are changes of position, and a change of position `c` moves a point at distance `z` by an
+angle of about `c⊥ / z`, where `c⊥` is the part of `c` across the line of sight. To undo it the
+compositor has to know `z` for every part of the picture.
+
+**The depth sensor** ([`src/sim/depth-camera.ts`](../src/sim/depth-camera.ts)) supplies it: with
+each video frame, an image of 128 × 128 readings in whole millimetres along the camera's axis, 0
+where there is none. A reading is the true distance with noise of standard deviation
+`2 mm + 2.5 mm × (z / 1 m)²`, lost outside 0.2 to 8 m. The image is registered to the camera: it
+has the same place and field of view. This is a simulated sensor in the same sense as the inertial
+sensor: the truth, turned into what hardware would report.
+
+**The correction** ([`src/gl/depth.ts`](../src/gl/depth.ts)). The compositor lays the video over a
+mesh with a corner at each reading. A reading `z` at image position `(t_x, t_y)` (tangents of the
+angles from the axis) is the point
+
+```
+p_camera = z (t_x, t_y, −1)
+```
+
+and the mesh is drawn from where the eye is predicted to be when the panel lights up:
+
+```
+p_eye = T(eye at display ← head at display) T(head at display ← head at exposure) T(head ← camera) p_camera
+```
+
+The middle factor comes from the tracker (the pose it reported at the exposure, and the pose it
+predicts for the display); the outer two are the device's geometry. The result is the room as the
+eye would see it, and it then goes through the lens correction as before, with no further turning.
+A part of the video with no reading is treated as very far away, so that it is turned and nothing
+more.
+
+How good must the depth be? An error `δz` in a reading moves the point by about `c⊥ δz / z²`. With
+47 mm between camera and eye and 12 mm of noise at 2 m, that is under a tenth of an arcminute:
+coarse, noisy depth is enough for smooth surfaces. What it costs is at edges. Where a near thing
+hides a far one, the mesh stretches from one to the other, and the video across that stretch is
+smeared: the eye sees a little of what the camera could not. A thing thinner than one reading
+(0.75° here) may be missed and moved with what is behind it.
+
+Measured for a point on the table 2 m away, as "virtual object off its mark". Without the
+correction the room is off from reality by the same amounts; with it, by 0.6′ in the shake (what is
+left of the prediction's error) and under 0.1′ otherwise:
+
+| The wearer            | Without depth correction | With it |
+| --------------------- | -----------------------: | ------: |
+| stands still          |                      11′ |  < 0.1′ |
+| shakes their head     |                      18′ |  < 0.1′ |
+| walks at 1 m a second |                      21′ |  < 0.1′ |
+
+What is left with it, standing still, is the noise of the depth readings, which is drawn anew at
+every exposure.
+
+The depth image is produced twice, by two methods that agree: by casting a ray for each reading
+(used by the measurement, which asks for the few readings it needs so that simulated time can run
+fast) and on the GPU from the depth buffer of the rendered camera frame (used for the picture).
+The noise of a reading is a hash of its position and of the exposure's number, in whole-number
+arithmetic, so both get the same value. Compared in Chrome on one machine, 92 % of readings were
+identical and 99 % within 2 mm; the rest lay on edges, where the two sample the scene a fraction of
+a pixel apart.
 
 ## What the eye sees
 
@@ -115,15 +180,17 @@ can therefore run far faster than real time when only the measurements are wante
 ## Measuring registration
 
 "Registration" is how well a virtual object stays on the real thing it is pinned to. The simulator
-knows the truth, so it can be measured exactly, for a probe point 20 cm above the table:
+knows the truth, so it can be measured exactly, for a probe point on the table top, under the
+demo's virtual globe:
 
 1. Where the app drew the probe, as a direction in the pose it rendered for.
 2. Where that direction ends up for the eye after reprojection and the lens: the _shown_ direction
    of the virtual point when the panel is lit.
 3. Where the real point is at that instant, using the wearer's true head pose. For passthrough, the
-   reference is where the _video_ shows the real point (after the video's own reprojection), since
-   that is what the virtual object must line up with; the difference between the video and reality
-   is reported separately as the room's lag.
+   reference is where the _video_ shows the real point (after the video's own reprojection and
+   depth correction, with the depth the sensor read there), since that is what the virtual object
+   must line up with; the difference between the video and reality is reported separately as the
+   room's lag.
 
 The angle between the shown direction and the reference is the registration error, reported in
 arcminutes and as millimetres at the object's distance. The same bookkeeping gives the ages of the
@@ -136,7 +203,10 @@ that returns it (`GroundTruthTracker`). The numbers therefore describe the displ
 
 ## Not modelled yet
 
-- Positional reprojection and depth; the offset between passthrough cameras and eyes.
+- Positional reprojection of the app's frames.
+- How a device gets a depth image registered to each camera: from one depth sensor elsewhere on
+  the headset, or by matching two cameras, with the holes filled.
+- The wearer's own hands and body in the camera video.
 - Rolling scan-out (the panel is treated as lighting all rows at once).
 - Eye movement other than fixation on the world, and eye relief or pupil swim in the lens model.
 - Variable app frame times, missed compositor deadlines, and GPU contention between app and

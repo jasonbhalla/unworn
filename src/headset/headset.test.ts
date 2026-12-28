@@ -32,31 +32,88 @@ describe('display pipeline', () => {
     expect(timing.repeatedFraction).toBe(0);
   });
 
-  it('with cameras, is left with the parallax of the cameras’ own travel', () => {
-    // The head turns about the neck, so a shake carries the cameras sideways at up to
-    // 0.27 m/s, and the video is a few hundredths of a second old when it is shown.
-    // Reprojection by rotation alone cannot undo that: for a point 2 m away, a few
-    // arcminutes are left, and the virtual object is off by the same amount against it.
+  it('with cameras and a depth image, keeps the room and the virtual content together', () => {
     const { registration, timing } = shake();
-    expect(registration.worldLagArcmin).toBeGreaterThan(3);
-    expect(registration.worldLagArcmin).toBeLessThan(7);
-    expect(registration.meanArcmin).toBeGreaterThan(3);
-    expect(registration.meanArcmin).toBeLessThan(7);
-    expect(registration.peakArcmin).toBeLessThan(12);
+    expect(registration.worldLagArcmin).toBeLessThan(1.5);
+    expect(registration.meanArcmin).toBeLessThan(0.5);
+    expect(registration.peakArcmin).toBeLessThan(1.5);
     expect(timing.appFps).toBeGreaterThanOrEqual(89);
     expect(timing.repeatedFraction).toBe(0);
   });
 
+  it('without depth correction, is left with where the cameras are and how they travel', () => {
+    // The cameras sit in front of the eyes, the head turns about the neck, so a shake
+    // carries them sideways at up to 0.27 m/s, and the video is a few hundredths of a
+    // second old when it is shown. Turning the picture cannot undo any of that: for a
+    // point 2 m away some tens of arcminutes are left, and the virtual object is off by
+    // the same amount against the room.
+    const { registration } = shake({ switches: { depthReprojection: false } });
+    expect(registration.worldLagArcmin).toBeGreaterThan(10);
+    expect(registration.worldLagArcmin).toBeLessThan(30);
+    expect(registration.meanArcmin).toBeGreaterThan(10);
+    expect(registration.meanArcmin).toBeLessThan(30);
+  });
+
+  it('standing still, puts the room where the eye would see it only with depth correction', () => {
+    const still = (depthReprojection: boolean) => {
+      const headset = new Headset({
+        profile: mixedRealityHeadset,
+        world,
+        wearer: { restlessness: 0 },
+      });
+      headset.switches.depthReprojection = depthReprojection;
+      headset.advance(NS_PER_S);
+      return headset.registration;
+    };
+    // What is left with it is the noise of the depth sensor, read anew at every exposure.
+    const on = still(true);
+    expect(on.peakArcmin).toBeGreaterThan(0);
+    expect(on.peakArcmin).toBeLessThan(0.5);
+    // Without it the room is shown as the cameras see it, from 47 mm away from the eye.
+    const off = still(false);
+    expect(off.meanArcmin).toBeGreaterThan(6);
+    expect(off.meanArcmin).toBeLessThan(15);
+    expect(off.worldLagArcmin).toBeCloseTo(off.meanArcmin, 6);
+  });
+
+  it('walking, keeps the room in place only with depth correction', () => {
+    const walk = (depthReprojection: boolean) => {
+      const headset = new Headset({ profile: mixedRealityHeadset, world });
+      headset.switches.depthReprojection = depthReprojection;
+      headset.wearer.enqueue({ type: 'walkTo', x: 1.4, z: 1.0 });
+      let lag = 0,
+        error = 0,
+        n = 0;
+      for (let i = 0; i < 30; i++) {
+        headset.advance(100 * NS_PER_MS);
+        const k = headset.wearer.kinematics;
+        if (Math.hypot(k.velocity[0], k.velocity[2]) < 0.8) continue;
+        lag += headset.registration.worldLagArcmin;
+        error += headset.registration.meanArcmin;
+        n++;
+      }
+      expect(n).toBeGreaterThan(3);
+      return { lag: lag / n, error: error / n };
+    };
+    // At a walk the head covers 25 mm while the video is on its way to the eye.
+    const off = walk(false);
+    expect(off.lag).toBeGreaterThan(20);
+    expect(off.error).toBeGreaterThan(20);
+    const on = walk(true);
+    expect(on.lag).toBeLessThan(1);
+    expect(on.error).toBeLessThan(1);
+  });
+
   it('is at rest when the head is at rest', () => {
     const headset = new Headset({
-      profile: mixedRealityHeadset,
+      profile: virtualRealityHeadset,
       world,
       wearer: { restlessness: 0 },
     });
     headset.advance(NS_PER_S);
     expect(headset.registration.peakArcmin).toBeLessThan(1e-6);
     // A head held as still as a person can hold it still moves a little.
-    const person = new Headset({ profile: mixedRealityHeadset, world });
+    const person = new Headset({ profile: virtualRealityHeadset, world });
     person.advance(NS_PER_S);
     expect(person.registration.peakArcmin).toBeGreaterThan(1e-6);
     expect(person.registration.peakArcmin).toBeLessThan(0.8);

@@ -98,6 +98,13 @@ const stageRows: StageRow[] = [
     applies: profile.seeThrough === 'passthrough',
   },
   {
+    key: 'depthReprojection',
+    name: 'Depth correction',
+    on: 'Moves each part of the camera video, by how far away it is, to where the eye would see it.',
+    off: 'The cameras sit in front of the eyes: near things are out of place, and the room trails behind as you walk.',
+    applies: profile.seeThrough === 'passthrough' && profile.passthrough.depth !== null,
+  },
+  {
     key: 'lensCorrection',
     name: 'Lens correction',
     on: 'Pre-bends the picture to cancel the lens.',
@@ -213,6 +220,7 @@ function buildControls(): void {
   // Parts of the page that do not apply to this device.
   const passthrough = profile.seeThrough === 'passthrough';
   $('stage-video').hidden = !passthrough;
+  $('stage-depth').hidden = !(passthrough && profile.passthrough.depth !== null);
   $('row-lag').hidden = !passthrough;
   $('row-video-age').hidden = !passthrough;
   if (profile.seeThrough === 'none') {
@@ -448,6 +456,11 @@ function drawIn(slot: HTMLElement, aspect: number, draw: (viewport: Viewport) =>
 }
 
 const slotVideo = $('slot-video');
+const slotDepth = $('slot-depth');
+const hasDepth = profile.seeThrough === 'passthrough' && profile.passthrough.depth !== null;
+const depthAspect = profile.passthrough.depth
+  ? profile.passthrough.depth.width / profile.passthrough.depth.height
+  : 1;
 const slotApp = $('slot-app');
 const slotPanel = $('slot-panel');
 const eyeBufferAspect = profile.eyeBuffer.width / profile.eyeBuffer.height;
@@ -474,6 +487,7 @@ function draw(): void {
   if (profile.seeThrough === 'passthrough') {
     drawIn(slotVideo, videoAspect, (v) => view.drawVideo('left', v));
   }
+  if (hasDepth) drawIn(slotDepth, depthAspect, (v) => view.drawDepth('left', v));
   drawIn(slotApp, eyeBufferAspect, (v) => view.drawEyeBuffer('left', v));
   drawIn(slotPanel, panelAspect, (v) => view.drawPanel('left', v));
 }

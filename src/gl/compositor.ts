@@ -129,9 +129,10 @@ precision highp float;
 in vec2 vUv;
 out vec4 outColor;
 uniform sampler2D uTexture;
-uniform int uMode;       // 0: colour, 1: premultiplied alpha over a checkerboard, 2: single channel (grey)
+uniform int uMode;       // 0: colour, 1: premultiplied alpha over a checkerboard, 2: single channel (grey), 3: a packed depth image
 uniform float uGamma;
 uniform vec4 uRect;      // sub-rectangle of the texture to show: x, y, width, height
+uniform vec2 uDepthRange; // for mode 3: the distances drawn as nearest and farthest, metres
 vec3 encode(vec3 c) {
   return mix(c * 12.92, 1.055 * pow(max(c, vec3(0.0)), vec3(1.0 / 2.4)) - 0.055, step(0.0031308, c));
 }
@@ -144,6 +145,19 @@ void main() {
     color = s.rgb + vec3(check) * (1.0 - s.a);
   } else if (uMode == 2) {
     color = vec3(s.r);
+  } else if (uMode == 3) {
+    // Nearest reading, so that each one shows as a square. Near is warm, far is cool.
+    ivec2 size = textureSize(uTexture, 0);
+    vec4 c = texelFetch(uTexture, ivec2((uRect.xy + vUv * uRect.zw) * vec2(size)), 0);
+    float mm = floor(c.r * 255.0 + 0.5) * 256.0 + floor(c.g * 255.0 + 0.5);
+    float k = clamp((mm / 1000.0 - uDepthRange.x) / (uDepthRange.y - uDepthRange.x), 0.0, 1.0);
+    vec3 ramp[5] = vec3[5](
+      vec3(1.0, 0.93, 0.45), vec3(0.98, 0.45, 0.1), vec3(0.72, 0.08, 0.32),
+      vec3(0.27, 0.05, 0.5), vec3(0.02, 0.03, 0.2));
+    float x = k * 4.0;
+    int n = min(int(x), 3);
+    color = mix(ramp[n], ramp[n + 1], x - float(n));
+    if (mm == 0.0) color = vec3(0.0);
   }
   outColor = vec4(uGamma > 0.5 ? encode(clamp(color, 0.0, 1.0)) : color, 1.0);
 }`;
@@ -279,7 +293,7 @@ export class EyePass {
   }
 }
 
-export type PresentMode = 'color' | 'alpha' | 'grey';
+export type PresentMode = 'color' | 'alpha' | 'grey' | 'depth';
 
 /** Shows a texture in the bound viewport: for the small views of each stage's output. */
 export class PresentPass {
@@ -297,6 +311,7 @@ export class PresentPass {
     mode: PresentMode = 'color',
     encode = true,
     rect: [number, number, number, number] = [0, 0, 1, 1],
+    depthRange: [number, number] = [0, 5],
   ): void {
     const gl = this.gl;
     gl.disable(gl.DEPTH_TEST);
@@ -304,7 +319,8 @@ export class PresentPass {
     gl.disable(gl.CULL_FACE);
     this.program
       .use()
-      .int('uMode', mode === 'color' ? 0 : mode === 'alpha' ? 1 : 2)
+      .int('uMode', mode === 'color' ? 0 : mode === 'alpha' ? 1 : mode === 'grey' ? 2 : 3)
+      .vec2('uDepthRange', depthRange[0], depthRange[1])
       .float('uGamma', encode ? 1 : 0)
       .vec4('uRect', rect[0], rect[1], rect[2], rect[3])
       .texture('uTexture', 0, gl.TEXTURE_2D, texture);

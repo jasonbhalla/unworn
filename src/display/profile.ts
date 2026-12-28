@@ -27,6 +27,23 @@ export interface FovTangents {
   down: number;
 }
 
+/**
+ * A depth sensor: a coarse image of how far away things are, in the manner of
+ * a time-of-flight camera.
+ */
+export interface DepthSensorModel {
+  /** Readings across and down the image. */
+  width: number;
+  height: number;
+  /** The nearest and farthest distance it can measure, metres. Outside them there is no reading. */
+  minRange: number;
+  maxRange: number;
+  /** Standard deviation of a reading's error at zero distance, metres. */
+  noiseBase: number;
+  /** How fast that error grows: this times the distance squared is added to it (per metre). */
+  noiseQuadratic: number;
+}
+
 /** A camera the head tracker sees the room through. */
 export interface TrackingCamera {
   name: string;
@@ -103,6 +120,17 @@ export interface DeviceProfile {
     height: number;
     /** From mid-exposure to the frame being ready for the compositor, ms. */
     latencyMs: number;
+    /**
+     * Where each camera sits relative to the eye it serves, in the eye's frame,
+     * metres: no camera can be where the eye is. The sideways part is mirrored
+     * for the right eye.
+     */
+    cameraOffset: [number, number, number];
+    /**
+     * The depth sensor that tells the compositor how far away each part of the
+     * video is, so that it can show the room as the eye would see it; null for none.
+     */
+    depth: DepthSensorModel | null;
   };
 
   /** The sensors the head tracker works from. */
@@ -193,7 +221,23 @@ export const mixedRealityHeadset: DeviceProfile = {
   },
   eyeBuffer: { width: 1280, height: 1280, margin: 0.06 },
   compositor: { leadMs: 3.0 },
-  passthrough: { rateHz: 90, width: 1024, height: 1024, latencyMs: 12 },
+  passthrough: {
+    rateHz: 90,
+    width: 1024,
+    height: 1024,
+    latencyMs: 12,
+    // In front of the eye and a little below it, on the face of the headset.
+    cameraOffset: [0, -0.015, -0.045],
+    // 2 mm of noise up close, 12 mm at 2 m, 42 mm at 4 m.
+    depth: {
+      width: 128,
+      height: 128,
+      minRange: 0.2,
+      maxRange: 8,
+      noiseBase: 0.002,
+      noiseQuadratic: 0.0025,
+    },
+  },
   tracking: {
     imu: { position: [0.01, 0.015, -0.05], orientation: [0, 0, 0, 1], noise: CONSUMER_MEMS_IMU },
     cameras: stereoPair(0.1, 0.07, 100),
@@ -230,7 +274,14 @@ export const seeThroughGlasses: DeviceProfile = {
   },
   eyeBuffer: { width: 1280, height: 960, margin: 0.12 },
   compositor: { leadMs: 3.0 },
-  passthrough: { rateHz: 60, width: 640, height: 480, latencyMs: 12 },
+  passthrough: {
+    rateHz: 60,
+    width: 640,
+    height: 480,
+    latencyMs: 12,
+    cameraOffset: [0, 0, 0],
+    depth: null,
+  },
   tracking: {
     // Cameras at the hinges of the frame, further apart than a headset's.
     imu: { position: [0.0, 0.01, -0.02], orientation: [0, 0, 0, 1], noise: CONSUMER_MEMS_IMU },

@@ -39,6 +39,8 @@ import {
 } from '../display/profile.js';
 import { GREEN, lensDistort } from '../display/lens.js';
 import { NS_PER_MS, NS_PER_S, Scheduler, periodNs } from '../sim/clock.js';
+import { DepthCamera, type DepthImage } from '../sim/depth-camera.js';
+import { WorldRaycaster } from '../sim/raycast.js';
 import { Hands, type HandsConfig } from '../sim/hands.js';
 import { Wearer, type WearerConfig } from '../sim/wearer.js';
 import type { World } from '../sim/world.js';
@@ -57,6 +59,13 @@ export interface StageSwitches {
   reprojection: boolean;
   /** Reproject the passthrough video the same way. */
   videoReprojection: boolean;
+  /**
+   * Shift each part of the passthrough video by how far away it is, to where
+   * the eye would see it: the cameras are not where the eyes are, and the head
+   * has moved on since the exposure. Needs a depth sensor, and
+   * `videoReprojection`.
+   */
+  depthReprojection: boolean;
   /** Pre-distort the image to cancel the lens's pincushion distortion. */
   lensCorrection: boolean;
   /** Shift the colour channels to cancel the lens's chromatic aberration. */
@@ -69,6 +78,7 @@ export const defaultSwitches: StageSwitches = {
   prediction: true,
   reprojection: true,
   videoReprojection: true,
+  depthReprojection: true,
   lensCorrection: true,
   chromaCorrection: true,
   lowPersistence: true,
@@ -94,8 +104,10 @@ export interface HeadsetOptions {
   sensors?: TrackingSensorsOptions;
   /**
    * The point, in world coordinates, whose registration is measured: where a
-   * piece of virtual content is pinned. Defaults to 20 cm above the world's
-   * `tableTop` anchor.
+   * piece of virtual content is pinned. Defaults to the world's `tableTop`
+   * anchor. On a device with video passthrough it should lie on a real
+   * surface: the virtual point is compared with that surface as the video
+   * shows it.
    */
   probe?: Vec3;
 }
@@ -104,6 +116,8 @@ export interface HeadsetOptions {
 export interface EyeGeometry {
   name: EyeName;
   headFromEye: Pose;
+  /** Where this eye's see-through camera is. The same as the eye on a device without one. */
+  headFromCamera: Pose;
   /** What the lens shows of the panel, as tangents of the half-angles. */
   lensFov: FovTangents;
   /** What the app and the passthrough cameras draw: the lens field plus a margin. */
@@ -188,6 +202,8 @@ export interface VideoFrame {
   tracked: boolean;
   /** Where the head really was at exposure (used to draw the frame and to measure). */
   truePose: Pose;
+  /** The depth image taken with the frame, one for each eye's camera; null without a depth sensor. */
+  depth: DepthImage[] | null;
 }
 
 /** One image for the panel: the layers the compositor chose and how it turned them. */
@@ -203,12 +219,25 @@ export interface PanelFrame {
   videoRotation: Float64Array;
   reprojection: boolean;
   videoReprojection: boolean;
+  /**
+   * True if the video is corrected with its depth image. `displayFromVideo`
+   * is then the pose of the head at the video's exposure in the frame of the
+   * head at display, as far as the tracker knew.
+   */
+  videoDepth: boolean;
+  displayFromVideo: Pose;
   lensCorrection: boolean;
   chromaCorrection: boolean;
   measured: boolean;
 }
 
 const HISTORY = 128;
+
+/**
+ * The distance the compositor gives to a part of the video that has no depth
+ * reading, metres: so far that only the head's turning matters.
+ */
+export const NO_DEPTH_DISTANCE = 1000;
 
 /** Row-major 3×3 taking a direction in frame b to frame a, given world-from-a and world-from-b rotations. */
 export function relativeRotation(
@@ -258,6 +287,9 @@ export class Headset {
   private appFrameCounter = 0;
   private newestApp: AppFrame | null = null;
   private videoFrames: VideoFrame[] = [];
+  private videoCounter = 0;
+  /** The simulated depth sensor of the see-through cameras, if the device has one. */
+  private readonly depthCamera: DepthCamera | null;
   private front: PanelFrame | null = null;
   private back: PanelFrame | null = null;
   private lastShownAppId = -1;
@@ -303,15 +335,28 @@ export class Headset {
       () => this.tracker,
     );
     const table = options.world.anchors.tableTop ?? [0, 1, 0];
-    this.probe = options.probe ?? v3.vec3(table[0], table[1] + 0.2, table[2]);
+    this.probe = options.probe ?? v3.vec3(table[0], table[1], table[2]);
 
-    this.eyes = (['left', 'right'] as EyeName[]).map((name) => ({
-      name,
-      headFromEye: pose.pose([(name === 'left' ? -1 : 1) * (profile.ipd / 2), 0, 0]),
-      lensFov: lensFov(profile, name),
-      renderFov: renderFov(profile, name),
-      panelExtent: panelExtent(profile, name),
-    }));
+    const passthrough = profile.seeThrough === 'passthrough';
+    this.eyes = (['left', 'right'] as EyeName[]).map((name) => {
+      const side = name === 'left' ? -1 : 1;
+      const headFromEye = pose.pose([side * (profile.ipd / 2), 0, 0]);
+      const c = profile.passthrough.cameraOffset;
+      return {
+        name,
+        headFromEye,
+        headFromCamera: passthrough
+          ? pose.compose(headFromEye, pose.pose([side * c[0], c[1], c[2]]))
+          : headFromEye,
+        lensFov: lensFov(profile, name),
+        renderFov: renderFov(profile, name),
+        panelExtent: panelExtent(profile, name),
+      };
+    });
+    this.depthCamera =
+      passthrough && profile.passthrough.depth
+        ? new DepthCamera(new WorldRaycaster(options.world.mesh), profile.passthrough.depth)
+        : null;
 
     this.refreshNs = periodNs(profile.display.refreshHz);
 
@@ -430,12 +475,25 @@ export class Headset {
     this.videoFrames = this.videoFrames.filter(
       (f) => f.captureNs >= keepFrom || f === this.front?.video || f === this.back?.video,
     );
+    const truePose = pose.clone(this.wearer.kinematics.worldFromHead);
+    const index = this.videoCounter++;
+    const depthCamera = this.depthCamera;
     this.videoFrames.push({
       captureNs: nowNs,
       readyNs: nowNs + latency,
       trackedPose: this.tracker.poseAt(nowNs, false),
       tracked: this.tracker.tracking !== false,
-      truePose: pose.clone(this.wearer.kinematics.worldFromHead),
+      truePose,
+      // Nothing is measured until a reading is asked for.
+      depth: depthCamera
+        ? this.eyes.map((eye, e) =>
+            depthCamera.capture(
+              pose.compose(truePose, eye.headFromCamera),
+              eye.renderFov,
+              (index * 2 + e) & 0x7fffffff,
+            ),
+          )
+        : null,
     });
   }
 
@@ -466,11 +524,16 @@ export class Headset {
     const videoReprojection =
       sw.videoReprojection && (!video || (video.tracked && this.tracker.tracking !== false));
 
+    // With a depth image the video can also be corrected for where the eye is.
+    const videoDepth = Boolean(video?.depth) && videoReprojection && sw.depthReprojection;
+
     const appRotation = m3.identity();
     const videoRotation = m3.identity();
+    const displayFromVideo = pose.identity();
     if (app && sw.reprojection) relativeRotation(app.renderPose.q, displayPose.q, appRotation);
     if (video && videoReprojection) {
       relativeRotation(video.trackedPose.q, displayPose.q, videoRotation);
+      pose.compose(pose.inverse(displayPose), video.trackedPose, displayFromVideo);
     }
 
     const litStart = refreshStart + Math.round(profile.display.scanoutLatencyMs * NS_PER_MS);
@@ -485,6 +548,8 @@ export class Headset {
       videoRotation,
       reprojection: sw.reprojection,
       videoReprojection,
+      videoDepth,
+      displayFromVideo,
       lensCorrection: sw.lensCorrection,
       chromaCorrection: sw.chromaCorrection,
       measured: false,
@@ -540,6 +605,18 @@ export class Headset {
     const eyeOffset = this.eyes[0].headFromEye;
     const lens = this.profile.display.lens;
 
+    // Through the lens: a direction the compositor aimed at becomes the direction the eye sees.
+    const throughLens = (d: Float64Array) => {
+      if (!panel.lensCorrection && d[2] < 0) {
+        // The compositor assumed an ideal lens; the real one stretches the image radially.
+        const tx = d[0] / -d[2],
+          ty = d[1] / -d[2];
+        const r = Math.hypot(tx, ty);
+        const k = r > 1e-9 ? lensDistort(lens, GREEN, r) / r : 1;
+        return v3.normalize([tx * k, ty * k, -1]);
+      }
+      return d;
+    };
     // Through the compositor and the lens: a direction in a layer's own render
     // frame becomes a direction in the head frame when lit.
     const shown = (dirInLayer: Float64Array, layerQ: ArrayLike<number>, reprojected: boolean) => {
@@ -549,15 +626,7 @@ export class Headset {
         const R = relativeRotation(panel.displayPose.q, layerQ, m3.mat3());
         d = m3.mulVec(R, d);
       }
-      if (!panel.lensCorrection && d[2] < 0) {
-        // The compositor assumed an ideal lens; the real one stretches the image radially.
-        const tx = d[0] / -d[2],
-          ty = d[1] / -d[2];
-        const r = Math.hypot(tx, ty);
-        const k = r > 1e-9 ? lensDistort(lens, GREEN, r) / r : 1;
-        d = v3.normalize([tx * k, ty * k, -1]);
-      }
-      return d;
+      return throughLens(d);
     };
 
     // The virtual point, as the app drew it.
@@ -579,9 +648,28 @@ export class Headset {
     let lag = 0;
     let videoAge = 0;
     if (panel.video) {
-      const captureEye = pose.compose(panel.video.truePose, eyeOffset);
-      const inVideo = v3.normalize(pose.inverseTransformPoint(captureEye, probe));
-      reference = shown(inVideo, panel.video.trackedPose.q, panel.videoReprojection);
+      const headFromCamera = this.eyes[0].headFromCamera;
+      const camera = pose.compose(panel.video.truePose, headFromCamera);
+      const inVideo = pose.inverseTransformPoint(camera, probe);
+      const depth = panel.videoDepth ? panel.video.depth?.[0] : null;
+      if (depth && inVideo[2] < 0) {
+        // The compositor puts this part of the video at the distance its depth image
+        // gives, where it believed the camera was, and shows it from where it believes
+        // the eye will be.
+        const tx = inVideo[0] / -inVideo[2],
+          ty = inVideo[1] / -inVideo[2];
+        const z = depth.sample(tx, ty, NO_DEPTH_DISTANCE);
+        const inHeadThen = pose.transformPoint(headFromCamera, [tx * z, ty * z, -z]);
+        const inHeadNow = pose.transformPoint(panel.displayFromVideo, inHeadThen);
+        reference = throughLens(v3.normalize(pose.inverseTransformPoint(eyeOffset, inHeadNow)));
+      } else {
+        // Without depth the video is taken for what the eye saw, turned at most.
+        reference = shown(
+          v3.normalize(inVideo),
+          panel.video.trackedPose.q,
+          panel.videoReprojection,
+        );
+      }
       lag = angleBetween(reference, reality);
       videoAge = (midNs - panel.video.captureNs) / NS_PER_MS;
     }
