@@ -24,6 +24,12 @@ export interface OpenOptions extends LaunchOptions {
   /** `'stand-in'` (default): the page gets exact poses. `'vio'`: the headset's own tracker. */
   tracking?: 'stand-in' | 'vio';
   /**
+   * With `tracking: 'vio'`: `'emulated'` (default), the points the tracker
+   * follows come from a stand-in for its cameras; `'images'`, it finds them in
+   * pictures its tracking cameras take of the room.
+   */
+  features?: 'emulated' | 'images';
+  /**
    * `'manual'` (default): simulated time moves only while a command runs, so
    * the same commands give the same frames. `'realtime'`: it follows the clock.
    */
@@ -290,6 +296,7 @@ export class HeadsetPage {
       const settings = {
         device: options.device ?? 'mixed-reality',
         tracking: options.tracking ?? 'stand-in',
+        features: options.features ?? 'emulated',
         clock: options.clock ?? 'manual',
         seed: options.seed ?? 1,
         renderScale: options.renderScale ?? 1,

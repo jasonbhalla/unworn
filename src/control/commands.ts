@@ -282,6 +282,8 @@ export function status(t: ControlTarget) {
     tracking: {
       tracker: h.tracker.name,
       standIn: h.tracker.standIn,
+      // Where the headset's own tracker gets the points it follows: 'emulated' or 'images'.
+      features: h.sensors?.features ?? null,
       tracking: error.tracking,
       positionErrorMm: round(error.positionMm, 2),
       orientationErrorDeg: round(error.orientationDeg, 3),

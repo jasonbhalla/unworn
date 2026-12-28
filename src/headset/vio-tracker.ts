@@ -3,10 +3,12 @@
  * device's sensors.
  *
  * Every millisecond it is handed an inertial sample; thirty times a second,
- * a little after each exposure, the features found in the tracking cameras'
- * images. All of it goes into the filter in `src/tracking/vio`, which answers
- * the one question the rest of the runtime asks: where is the head, and where
- * will it be when the next frame is shown?
+ * a little after each exposure, what the tracking cameras saw. That is either
+ * their pictures, in which the image front end (`src/tracking/image`) finds
+ * and follows feature points, or features ready made by a stand-in for the
+ * cameras (`features: 'emulated'`). All of it goes into the filter in
+ * `src/tracking/vio`, which answers the one question the rest of the runtime
+ * asks: where is the head, and where will it be when the next frame is shown?
  *
  * It sees sensor output and the device's calibration, never the wearer's true
  * pose. Its frame of reference is its own: the origin is where the inertial
@@ -26,6 +28,11 @@ import type {
   ImuSample,
   RigCamera,
 } from '../tracking/types.js';
+import {
+  ImageFrontEnd,
+  type CameraImages,
+  type ImageFrontEndConfig,
+} from '../tracking/image/front-end.js';
 import { Vio, emptyVioState } from '../tracking/vio/index.js';
 import type { FrameReport, VioConfig } from '../tracking/vio/index.js';
 import type { HeadTracker } from './tracker.js';
@@ -42,13 +49,20 @@ export interface TrackingSensorFeed {
   readonly imu: ImuSample;
   /** Camera frames whose features arrived at the present step. */
   readonly arrived: readonly FeatureFrame[];
-  /** How the camera features are produced, if not by a feature tracker on real images. */
+  /** Exposures whose pictures arrived at the present step, for the tracker to find features in. */
+  readonly arrivedImages?: readonly CameraImages[];
+  /**
+   * What the cameras deliver: `'images'` (pictures, the default) or
+   * `'emulated'` (features made by a stand-in, with no pictures behind them).
+   */
   readonly features?: string;
 }
 
 export interface VioHeadTrackerOptions {
   /** Settings for the filter. */
   vio?: Partial<Omit<VioConfig, 'cameras' | 'imuNoise'>>;
+  /** Settings for the image front end, such as the number of features followed in each camera. */
+  frontEnd?: Partial<Omit<ImageFrontEndConfig, 'cameras'>>;
 }
 
 export class VioHeadTracker implements HeadTracker {
@@ -58,6 +72,10 @@ export class VioHeadTracker implements HeadTracker {
   floorY = 0;
 
   readonly vio: Vio;
+  /** The image front end: finds the features in the cameras' pictures. Null when features are emulated. */
+  readonly frontEnd: ImageFrontEnd | null;
+  /** The features of the last camera frame handed to the filter, wherever they came from. */
+  lastFeatures: FeatureFrame | null = null;
   /** The report of the last camera frame the filter took in. */
   lastFrame: FrameReport | null = null;
   /** True once `placeInWorld` has lined the tracker's frame up with the room. */
@@ -82,9 +100,14 @@ export class VioHeadTracker implements HeadTracker {
       pixelNoise: Math.max(0.5, c.pixelNoise),
       ...options.vio,
     });
+    this.frontEnd =
+      this.features === 'images' ? new ImageFrontEnd({ cameras: rig, ...options.frontEnd }) : null;
   }
 
-  /** How the camera features it is given are produced: `'emulated'` until images are processed. */
+  /**
+   * Where its camera features come from: `'images'`, found by its own feature
+   * tracker in the cameras' pictures, or `'emulated'`, made by a stand-in.
+   */
   get features(): string {
     return this.sensors.features ?? 'images';
   }
@@ -102,10 +125,21 @@ export class VioHeadTracker implements HeadTracker {
   /** Take in what the sensors delivered at this step. */
   step(_nowNs: number): void {
     this.vio.addImu(this.sensors.imu);
-    for (const frame of this.sensors.arrived) {
-      const report = this.vio.addFeatureFrame(frame);
-      if (report.status === 'processed') this.lastFrame = report;
+    for (const frame of this.sensors.arrived) this.addFeatures(frame);
+    const frontEnd = this.frontEnd;
+    if (!frontEnd) return;
+    frontEnd.addImu(this.sensors.imu);
+    for (const exposure of this.sensors.arrivedImages ?? []) {
+      // The gyroscope's bias, as far as the filter knows it, for the rotation between exposures.
+      const bias = this.tracking ? this.vio.state(this.state).gyroBias : undefined;
+      this.addFeatures(frontEnd.process(exposure, bias));
     }
+  }
+
+  private addFeatures(frame: FeatureFrame): void {
+    this.lastFeatures = frame;
+    const report = this.vio.addFeatureFrame(frame);
+    if (report.status === 'processed') this.lastFrame = report;
   }
 
   /**

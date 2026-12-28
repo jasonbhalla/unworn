@@ -11,7 +11,9 @@ stays the same from frame to frame and is shared by the cameras that see the sam
 
 Everything here is written from the published papers, in TypeScript, with no dependencies. This page
 explains each step for an engineer who has not built a tracker, says what each step is for and what
-was measured with and without it, and lists what it cannot do.
+was measured with and without it, and lists what it cannot do. Its last part,
+[On the headset's own cameras](#on-the-headsets-own-cameras), runs the tracker inside the simulated
+headset, on pictures that the headset's cameras take of the room.
 
 ```ts
 import { FeatureTracker } from './src/tracking/image/index.js';
@@ -456,13 +458,349 @@ feature needs the forward-backward pass, and the frame takes 5.0 ms.
 All working memory is allocated when the tracker is made. A frame allocates only the list of
 observations it returns and a few small objects.
 
+## On the headset's own cameras
+
+Sections 1 to 8 were measured on rendered views of textured planes. Inside the simulated headset the
+tracker can be given what a device gives it instead: pictures of a furnished room, taken by the
+headset's two tracking cameras while the wearer stands, looks around and walks, with the wearer's
+own body and hands in view. The head tracker then finds what it follows in those pictures, and no
+point is handed to it. This section says how the pictures are made, how far they can be trusted, and
+what was measured with them.
+
+It is a choice, made where the head tracker is chosen:
+
+| Where            | How                                                                                                               |
+| ---------------- | ----------------------------------------------------------------------------------------------------------------- |
+| A page           | `install({ tracking: 'vio', features: 'images' })`, or `data-tracking="vio" data-features="images"` on the script |
+| The explorer     | "Own tracker, from camera pictures" in the Head tracking menu, or `?tracker=vio&features=images`                  |
+| The command line | `unworn open <url> --tracking vio --features images`                                                              |
+| Code             | `new Headset({ tracking: 'vio', sensors: { images: new TrackingCameraRenderer(gl, world) }, … })`                 |
+
+The other choice, and the default, is **emulated** features: points scattered over the room's
+surfaces are projected through the camera model, dropped when something hides them, and given 0.7 px
+of Gaussian noise (`src/sim/emulated-front-end.ts`). No picture is drawn, so it needs no graphics
+card, and in Node it is the only choice. `tracker.features` says which of the two a headset runs on,
+`'images'` or `'emulated'`.
+
+### How a picture is made
+
+The pictures are the simulator's work, drawn from where the cameras truly are. The tracker receives
+pictures, inertial samples and the calibration, and never a true pose.
+
+At each exposure (30 a second on the devices described today, all cameras at the same instant)
+`TrackingSensors` in `src/sim/tracking-sensors.ts` asks a `TrackingImageSource` for one 8-bit grey
+picture from each camera, 640 × 480, as seen at the middle of the exposure. The pictures reach the
+head tracker `latencyMs` later (15 or 20 ms), stamped with the time of the exposure. There
+`ImageFrontEnd` (`src/tracking/image/front-end.ts`) adds up the gyroscope's samples between the two
+latest exposures, less the bias the filter estimates at that moment, gives that rotation and the
+pictures to `FeatureTracker` with the two cameras as a stereo pair, and hands the frame that comes
+back to the filter.
+
+The simulation itself has no graphics code: whoever has a WebGL context hands the source in. When
+the simulation is advanced by many milliseconds in one call, every exposure in that span still gets
+its own picture, drawn and read back at that exposure's simulated time before the simulation goes
+on, so the order of events never depends on how fast the graphics card is.
+
+`TrackingCameraRenderer` (`src/gl/tracking-cameras.ts`) is that source for WebGL2. It makes a
+picture in two steps.
+
+1. **The lens.** For an ideal pinhole lens, which is what the device profiles have today, the room
+   is drawn once in perspective with the camera's own focal lengths and principal point. For any
+   other lens (a pinhole with distortion, a fisheye) the room is drawn onto the faces of a cube
+   around the camera, and each sample of the picture looks up the cube along the direction that the
+   lens model itself gives for that place in the image (`CameraModel.unproject`, tabulated at the
+   corners of the pixels). Only the part of each face that the lens looks at is drawn, fine enough
+   that the smallest pixel on that face spans as many texels as it has samples; a pixel that spans
+   more takes more samples, so that no texel is passed over.
+2. **The sensor.** Each pixel averages the samples that fall on its area, three along each side by
+   default. The light becomes electrons (4000 at full scale) with shot noise and 5 electrons of read
+   noise, is clipped at full scale, and is encoded in 8 bits with a response curve of exponent
+   1/2.2. That comes to about two grey levels of noise over most of the range.
+
+The room is drawn by the renderer that draws every other view of it: textured surfaces, sunlight
+through the window with its shadows, two lamps. The wearer's body, arms, hands and controllers are
+in the pictures, as a device's cameras see them.
+
+What the pictures leave out, so that it is not taken for something modelled: motion blur (the
+exposure is an instant), rolling shutter (every row is exposed at the same moment), exposure control
+(the exposure is fixed; the window and the lamps are clipped to white), vignetting, the blur of the
+lens (the only blur is the pixel's own area), defective pixels and fixed-pattern noise. Surfaces
+have no reflections or highlights, and nothing in the room moves but the wearer.
+
+### Does a picture agree with the lens model?
+
+The tracker is calibrated with a `CameraModel`. If the renderer put a point of the room a fraction
+of a pixel away from where that model puts it, every measurement would carry the difference, so it
+is tested directly, in a browser (`cli/tracking-cameras.browser.ts`).
+
+The far wall of the room has a chequerboard print, whose 64 inner corners are at known places in the
+room. A camera is put in front of it in three ways: straight on from 1.1 m; from 0.6 m, to one side
+and rolled; and from 0.6 m with the print pushed into a corner of the picture, where a lens distorts
+most. It is given three lenses: the ideal pinhole of the device profiles (100° wide); a pinhole with
+radial and tangential distortion (k1 −0.24, k2 0.06, p1 0.0012, p2 −0.0008, the principal point off
+centre); and a 150° fisheye. Each corner is projected through the lens model, and looked for in the
+picture as the point where the grey level's gradient is everywhere at right angles to the line
+towards that point (Förstner and Gülch's corner point), after the picture is turned back into
+linear light and blurred by one pixel.
+
+Finding a corner in a picture this sharp has an error of its own. To take it out, the same search
+is run on a reference picture of the print that is computed on the processor, with sixteen rays
+through every pixel, each sent along the direction the lens model gives: no part of the renderer is
+in it. The distance between the two findings of a corner is the renderer's error and little else.
+
+Root mean square (and largest) distance in pixels, with a graphics card, three samples along a
+pixel's side and no noise:
+
+| Lens          | View        | Corners | Found against the model | Found against the reference |
+| ------------- | ----------- | ------- | ----------------------- | --------------------------- |
+| Ideal pinhole | straight on | 64      | 0.010 (0.024)           | 0.015 (0.027)               |
+|               | oblique     | 64      | 0.028 (0.061)           | 0.010 (0.036)               |
+|               | in a corner | 60      | 0.018 (0.036)           | 0.006 (0.018)               |
+| Distorted     | straight on | 64      | 0.030 (0.053)           | 0.025 (0.057)               |
+|               | oblique     | 64      | 0.026 (0.053)           | 0.019 (0.044)               |
+|               | in a corner | 64      | 0.021 (0.050)           | 0.011 (0.033)               |
+| Fisheye       | straight on | 64      | 0.026 (0.042)           | 0.026 (0.053)               |
+|               | oblique     | 64      | 0.040 (0.077)           | 0.021 (0.051)               |
+|               | in a corner | 64      | 0.023 (0.043)           | 0.011 (0.030)               |
+
+The test holds every row to 0.08 px (0.16 px at most) against the model and to 0.05 px (0.1 px)
+against the reference. In one view four corners fall outside the pinhole's picture. The corners lie
+from 3 px to 319 px from the middle of the picture. The mean offset, which is what a picture shifted
+against its model would show, is below 0.015 px along either axis in every row. A browser that
+draws in software (SwiftShader) gives the same root mean squares to within 0.003 px.
+
+As a check that the test can see what it looks for, the pinhole picture is also held against a
+model whose principal point is (0.3, −0.2) px away: the mean offset found is (−0.301, 0.201) px, the
+shift to a thousandth of a pixel. And the ideal pinhole is drawn both ways, directly and through
+the cube: the corners of the two pictures are 0.006 to 0.025 px apart (rms), and the pictures
+differ by 0.2 grey levels on average.
+
+With one sample a pixel the agreement is 0.024 to 0.041 px against the model, and with the sensor's
+noise switched on 0.026 to 0.030 px.
+
+### Noise, and running it twice
+
+The noise of a pixel is computed from a hash of the pixel's place and of a key that the seed and
+the exposure's number give, in whole numbers, so it is the same on every machine and in every run
+with the same seed. Measured in
+the browser over the 286 000 pixels of a picture that are in the middle of the range: a standard
+deviation of 2.04 grey levels; the same exposure drawn again differs in no pixel; and no pixel is
+more than one grey level from what the same arithmetic gives on the processor (`sensorValue`), one
+in four being one level away, where the two round a drawn value differently. The mean is 0.14 of a
+grey level below the picture without noise, which is rounding too.
+
+The drawing underneath is the graphics card's, and two graphics cards need not round a pixel the
+same way. So a run with pictures is **repeatable on one machine, not from one machine to another**:
+the same seed in the same browser on the same graphics card gives the same pictures, the same
+features and the same poses, bit for bit. A test asserts it: two runs of 2.3 s are compared by a
+hash of every picture, by the pose the tracker ends with and by the filter's counters, and a third
+with another seed must differ. The measurements of this section were also run twice, in separate
+browser processes, and printed the same digits. On another machine the same seed gives a run that
+differs as two seeds do: the 4.3 s run of the browser test is off by at most 7.4 mm during its walk
+with the graphics card of the test machine, and by 13.7 mm with software rendering. Emulated
+features, and everything else in the simulation, are the same everywhere.
+
+### Tracking the head from the pictures
+
+The mixed-reality headset, switched on with the wearer standing in the room; after 1.5 s, in which
+the tracker starts, four motions one after another: standing for 10 s; looking around for 8 s, in
+six turns of 57° to 143° that take 1 to 1.5 s each; a shake of the head for 8 s (±20° at 1.5 Hz
+from side to side, then ±14° at 1.2 Hz up and down); and a walk of 12 s round the room. The same
+wearer, sensors and seeds with emulated features and with pictures. Position error of the head
+tracker in millimetres, root mean square over the motion (and largest), sampled every 10 ms:
+
+| Features | Seed | Standing       | Looking around | Shake           | Walk            |
+| -------- | ---- | -------------- | -------------- | --------------- | --------------- |
+| Emulated | 1    | 4.4 (11.7)     | 7.0 (10.5)     | 9.0 (16.0)      | 7.8 (12.2)      |
+|          | 2    | 6.3 (16.7)     | 7.6 (11.5)     | 14.2 (19.8)     | 20.8 (28.2)     |
+|          | 3    | 7.1 (24.4)     | 6.1 (9.3)      | 7.9 (12.9)      | 16.4 (23.9)     |
+|          | 4    | 3.6 (10.2)     | 4.6 (10.6)     | 6.0 (9.7)       | 8.0 (12.1)      |
+|          | 5    | 5.4 (15.7)     | 7.8 (12.0)     | 17.3 (25.2)     | 30.3 (38.6)     |
+|          | all  | **5.5** (24.4) | **6.7** (12.0) | **11.7** (25.2) | **18.7** (38.6) |
+| Pictures | 1    | 3.8 (10.7)     | 3.1 (6.9)      | 3.1 (5.1)       | 4.5 (7.6)       |
+|          | 2    | 3.3 (11.6)     | 2.5 (4.6)      | 3.5 (6.5)       | 4.6 (6.3)       |
+|          | 3    | 5.8 (22.7)     | 4.5 (7.9)      | 5.7 (7.7)       | 6.9 (10.8)      |
+|          | 4    | 3.0 (15.1)     | 2.7 (6.0)      | 2.1 (4.6)       | 6.1 (9.0)       |
+|          | 5    | 2.7 (7.3)      | 3.6 (8.0)      | 3.6 (4.9)       | 6.8 (9.3)       |
+|          | all  | **3.9** (22.7) | **3.4** (8.0)  | **3.8** (7.7)   | **5.9** (10.8)  |
+
+The largest orientation error over the five seeds is 0.65°, 0.70°, 0.32° and 0.58° with emulated
+features and 0.47°, 0.75°, 0.11° and 0.17° with pictures.
+
+The tracker does better on the pictures than on the stand-in for them, because the stand-in is
+pessimistic about how exactly a feature is followed (next part). With the emulated features' noise
+set to 0.26 px, where it is 0.7 px by default, the same runs give 2.9, 3.5, 6.1 and 10.4 mm: that
+accounts for the difference while standing and looking around, and for about two thirds of it in
+the shake and the walk. What makes up the rest was not traced; the pictures do give the filter more
+to work with, 147 features in a picture against about 120.
+
+### What it follows, and how exactly
+
+Over those five runs, 39.5 s each:
+
+- **147 or 148 features in each picture** on average, of the 150 the tracker aims for, and never
+  fewer than 125.
+- **Tracks last 21 to 23 frames on average, and half of them three frames or fewer.** A run follows
+  8500 to 9300 different points, the longest for 681 frames (22.7 s). The short ones are corners
+  that the tracker's own checks drop almost at once, a new corner being found in their place each
+  time; the room's long straight edges supply them without end.
+- **A sighting is 0.13 to 0.14 px from its point** (median distance), and 0.25 to 0.27 px along one
+  axis in the root mean square for the 96 % of sightings that are within 2 px. The simulator
+  measures this without help from the tracker: for every track of five frames or more it finds the
+  one fixed point of the room that fits the whole track best, with the cameras where they truly
+  were, and takes what is left over (`FeatureTruth` in `src/sim/tracking-sensors.ts`).
+- **3.6 to 4.3 % of sightings are more than 2 px off**, on 7 to 8 % of the tracks. These are
+  features that are not one point of the room: on a straight edge, along which a feature can slide;
+  on the outline of one thing in front of another; on the wearer. The parts below show the share
+  rising with each of them.
+- **No id is used for a second point.** An id is a counter that only goes up. A point that leaves
+  the view and comes back gets a new id: the tracker does not recognise places.
+
+The emulated features have Gaussian noise of 0.7 px and no outliers, so they are worse than the
+real tracker for most sightings and kinder than it in the tail. The filter is told a standard
+deviation for the sightings it is given. For pictures the calibration says 0.3 px
+(`IMAGE_FEATURE_PIXEL_NOISE`), and the head tracker does not pass on less than 0.5 px, which leaves
+room for the tail. Told 0.25, 0.5 or 0.7 px, the filter's position error over three seeds is 3.9 to
+4.8 mm, 3.5 to 5.4 mm and 4.2 to 5.9 mm (rms, the four motions): no difference beyond the scatter
+between seeds. Told 1 px it is 5.5 to 6.4 mm.
+
+What the filter does with them, in each run: of some 12 000 features that came up for an update,
+6500 to 6700 went into one; 3400 to 3800 had been followed for too short a time to use; for 1300 to
+1400 no position could be found, which happens to a feature that slides along an edge and to one
+that only one camera sees while the head is still (the two were not counted apart); and 450 to 520
+failed the filter's own gate. With emulated features the same run uses 4400 and leaves out fewer
+than 200.
+
+Asking the tracker for stronger corners was tried and not adopted. With `minEigenvalue` at 4 and at
+16, where it is 1, the sightings more than 2 px off fall from 3.9 % to 2.5 % and 1.4 %, but a
+feature is tested against it in every frame and the detector does not know of it, so features are
+dropped and found again: tracks shorten from 22 frames to 7 and 3 on average, and the position
+error in the shake and the walk rises from 4.3 and 5.4 mm to 5.8 and 7.4 mm, and to 6.3 and 8.2 mm
+(three seeds). Choosing corners by that measure when they are detected is the change that might
+help, and was not tried.
+
+An early measurement had a quarter of all tracks on one thin bright line: the renderer's shadows
+let sunlight through along the joins of walls and ceiling. That was a fault of the picture, not a
+feature of rooms, and it was corrected in the renderer (`awayFromJunctions` in
+`src/gl/world-renderer.ts`); all figures here are from after it.
+
+### Where the room is plain
+
+A corner detector needs corners. The wearer was turned to six views and left there for eight
+seconds, the head never quite still (a slow turn of ±7° and nod of ±5°, a step of 0.3 m to the side
+and back), then turned back to the room. Three seeds; position error in millimetres, root mean
+square (and largest) over the eight seconds:
+
+| View                    | Features a picture | Off by more than 2 px | Pictures         | Emulated        |
+| ----------------------- | ------------------ | --------------------- | ---------------- | --------------- |
+| The room ahead          | 148 to 149         | 3 to 4 %              | 3.7 to 4.6 (7)   | 6.6 to 7.1 (12) |
+| The floor, 75° down     | 150                | 15 to 16 %            | 2.4 to 7.5 (10)  | 2.1 to 4.0 (7)  |
+| The window wall         | 128 to 141         | 14 to 15 %            | 2.4 to 3.9 (7)   | 2.4 to 5.7 (8)  |
+| The top of the far wall | 71 to 73           | 17 to 22 %            | 4.3 to 8.0 (17)  | 2.2 to 4.6 (8)  |
+| A bare wall from 0.6 m  | 18 to 23           | 28 to 38 %            | 8.0 to 14 (23)   | 43 to 270 (660) |
+| The ceiling, 75° up     | 1                  | too few to say        | 350 to 490 (860) | 9 to 23 (49)    |
+
+- **The ceiling is blank.** It is a plain painted surface lit by a lamp with no fitting, and a
+  camera pointed at it finds nothing: one feature in a picture on average, often none. The filter
+  then has only the inertial sensor, and its position runs away by 0.7 to 0.9 m in eight seconds
+  while its orientation stays within 0.34°. The head tracker goes on reporting that it is tracking.
+  When the room is back in view it is 47 to 215 mm from where it should be, and stays there:
+  odometry has no map to come back to. The emulated features put points on the ceiling that no
+  camera could find there, and so hide this.
+- **A wall up close is the other way round.** The real tracker holds on to the edge of the window
+  and what little else there is; the emulated features, scattered thinly over the room, leave one
+  in view at that distance.
+- **Straight edges are followed badly.** The fewer real corners in view, the more of the features
+  are on edges: the join of wall and ceiling, the window's frame. A fifth to a third of sightings
+  are then more than 2 px off, tracks are short (5 or 6 frames at the top of the wall), and the
+  position error is two to three times that of the open room. The filter still tracks. (Looking
+  down, the sightings that are off are on the wearer: next part.)
+- Nothing was added to the room for these measurements. A lived-in room has more on its ceiling
+  than this one, a light fitting at least, and less bare wall.
+
+### The wearer in the pictures
+
+The cameras see their wearer. Looking 75° down, the body, both arms and the controllers fill the
+lower third of the picture, and 15 to 17 % of sightings are more than 2 px from any fixed point
+of the room, against 2 % in the same runs with the wearer not drawn. A hand held up 0.4 m in front
+of the face and waved from side to side takes 7 to 8 % of sightings with it (1 to 2 % without).
+Features on the body keep their place in the picture when the wearer steps aside, which is how a
+point very far away behaves, so the motion check of section 7 has no reason to drop them. How many
+of them the filter then uses was not counted. The cost in tracking is small: 2.6 to 3.6 mm rms of position
+error against 1.8 to 3.1 mm when looking down, 3.1 to 4.9 mm against 2.0 to 2.5 mm with the hand.
+A device would mask its own controllers out of the pictures, since it knows where they are; that is
+not done here.
+
+### What it costs
+
+Per exposure, for the two 640 × 480 pictures, on a desktop with an Apple M-series chip in headless
+Chrome; with the graphics card, and with Chrome drawing in software (`--disable-gpu`, SwiftShader),
+which is what a machine without one does:
+
+| Samples along a pixel's side | Drawing and reading back, graphics card | In software | Finding and following features |
+| ---------------------------- | --------------------------------------- | ----------- | ------------------------------ |
+| 1                            | 1.2 ms                                  | 18 ms       | 6.8 ms                         |
+| 2                            | 2.1 ms                                  | 52 ms       | 6.4 ms                         |
+| 3 (default)                  | 3.4 ms                                  | 107 ms      | 6.2 ms                         |
+| 4                            | 5.5 ms                                  | 193 ms      | 6.1 ms                         |
+
+(The last column is with the graphics card; beside software rendering it is 6.9 to 7.3 ms.)
+
+Issuing the drawing commands takes under 0.1 ms; the time is spent where the picture is fetched,
+which is where the processor waits for the drawing to be done. The pictures are read back through
+a buffer on the graphics card (`PIXEL_PACK_BUFFER`): reading the finished target straight into
+memory took 7 ms for the same two pictures, and through the buffer 0.6 ms. Reading back later,
+after a fence, would let the simulation run on while the graphics card works, but the simulation
+would then no longer be a function of its seed alone, so it waits.
+
+When time is driven by a script and nothing waits for a clock, one simulated second of the headset
+with its head tracker takes 40 to 55 ms of real time with emulated features. With pictures it takes
+0.33 s with the graphics card, six to eight times as long, and in software 0.8 s at one sample a
+pixel and 3.5 s at three. Run at the speed of a clock, with a graphics card, the pictures take
+about 0.3 s of processor time in every second.
+
+The number of samples is a trade between that cost and how exactly features are followed. Over
+three seeds of the course above:
+
+| Samples along a pixel's side | Pixel error, core rms | Median | Position error, the four motions (mm rms) |
+| ---------------------------- | --------------------- | ------ | ----------------------------------------- |
+| 1                            | 0.34 px               | 0.23   | 7.9, 7.0, 10.0, 11.9                      |
+| 2                            | 0.27 px               | 0.16   | 7.9, 5.6, 5.8, 6.8                        |
+| 3                            | 0.26 px               | 0.14   | 4.4, 3.5, 4.3, 5.4                        |
+| 4                            | 0.25 px               | 0.13   | 3.6, 3.4, 5.4, 7.0                        |
+
+A picture with one sample a pixel is not what a sensor gives, whose pixels gather light over their
+whole area: edges move in steps of a pixel, and the tracker follows the steps. Three is the default;
+the browser tests use one, to be quick without a graphics card.
+
+### What is missing
+
+- **Motion blur, rolling shutter and exposure control**, with the other things listed under "How a
+  picture is made". The shake above reaches 190°/s, which moves the middle of the picture by 30 px
+  from one exposure to the next; a sensor that exposes for 4 ms, say, would smear it by 3 to 4 px.
+  These pictures stay sharp.
+- **Losing track.** With nothing to follow, the head tracker drifts and does not say so.
+- **Recognising a place.** A point that comes back into view is a new feature with a new id. To
+  give it its old id, the tracker would have to keep the patch of each feature it has let go
+  together with where the filter believes the point is, be told where those points should now
+  appear (from the filter's own pose), search for each patch near that place with the alignment of
+  section 5, and pass the result through the same checks before reviving the id.
+- **The wearer's hands are not masked out.**
+- **Other lenses.** The headset was run on the ideal pinhole cameras of the device profiles only.
+  Pictures through a distorted lens and a fisheye are checked against their models, as above, but
+  no head was tracked through them.
+- **One machine.** The cost figures are from one desktop, and no picture from a real camera has
+  been through any of this.
+
 ## What it cannot do
 
-- **Tested on synthetic images only.** Every number on this page comes from rendered views of
-  textured planes: anti-aliased, with optional lens blur, noise, gain, offset and vignetting. There
-  is no motion blur, no rolling shutter, no reflections, and no depth edges in those images. A
-  patch that straddles the edge of a near object is not a flat piece of the world and will not
-  behave like one.
+- **Tested on rendered images only.** The numbers of sections 1 to 8 come from rendered views of
+  textured planes: anti-aliased, with optional lens blur, noise, gain, offset and vignetting, and
+  with no depth edges. The pictures of the headset's own cameras, in the section above, are of a
+  furnished room, with depth edges, shadows and the wearer in them. Neither kind has motion blur,
+  rolling shutter or reflections, and no image from a real camera has been tried. A patch that
+  straddles the edge of a near object is not a flat piece of the world and will not behave like
+  one.
 - **Global shutter and synchronised cameras are assumed.** All images of one call are taken to be
   from the same instant.
 - **The gyroscope's rotation is taken as given.** Its bias is not estimated here; the caller
@@ -523,12 +861,37 @@ observations it returns and a few small objects.
 npx vitest run src/tracking/image
 ```
 
-runs the module's 146 tests in under 20 seconds; they assert everything stated above with some
-margin. To see the measured figures, set `const LOG = true` at the top of `lk.test.ts`,
+runs the module's 156 tests in about 20 seconds; they assert everything stated in sections 1 to 8
+with some margin. To see the measured figures, set `const LOG = true` at the top of `lk.test.ts`,
 `anchor.test.ts`, `ransac.test.ts`, `stereo.test.ts` or `feature-tracker.test.ts` and add
 `--silent=false`. The test images come from `src/tracking/image/testing/`: a procedural texture, a
 pinhole and a fisheye camera, and a renderer of textured planes that also gives the true position of
 every pixel in any other view.
+
+The section on the headset's own cameras needs a browser:
+
+```sh
+npm run test:browser -- tracking-cameras
+```
+
+runs `cli/tracking-cameras.browser.ts` in headless Chrome: that a picture agrees with its lens model
+(seven of the table's nine rows, the control and the two ways of drawing), the sensor's noise, a
+headset that tracks its head from the pictures through a turn of 69° and a walk of one metre
+(position within 30 mm, orientation within 1.5°, more than 120 features a picture, no id used
+twice), the same seed giving the same run, and a WebXR page on a headset opened with
+`features: 'images'`. It takes 8 s with a graphics card and 15 s with
+`UNWORN_CHROME_ARGS="--disable-gpu"` in front, which makes Chrome draw in software.
+
+```sh
+UNWORN_CAMERA_REPORT=1 npm run test:browser -- tracking-cameras --silent=false
+UNWORN_CAMERA_REPORT=measurements npm run test:browser -- tracking-cameras --silent=false
+```
+
+The first prints what those tests measured, and checks the table's other two rows. The second also
+runs every measurement quoted in that section and prints it, which takes a quarter of an hour with
+a graphics card; add `-t "exposure costs"` for the cost table alone, which is the part to repeat in
+software. With `UNWORN_CAMERA_PICTURES=<directory>` the pictures that were looked at are saved,
+with the corners or the features found in them marked.
 
 ## References
 

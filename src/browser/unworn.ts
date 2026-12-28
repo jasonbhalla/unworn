@@ -26,6 +26,8 @@ import {
 import { deviceProfiles, type DeviceProfile, type DeviceProfileName } from '../display/profile.js';
 import { createContext, type GL } from '../gl/gl.js';
 import { HeadsetView, type Rect } from '../gl/headset-view.js';
+import { TrackingCameraRenderer } from '../gl/tracking-cameras.js';
+import { WorldRenderer } from '../gl/world-renderer.js';
 import { Headset, type EyeName } from '../headset/headset.js';
 import { HeadsetRuntime } from '../headset/xr-runtime.js';
 import { pose } from '../math/index.js';
@@ -81,6 +83,18 @@ export interface UnwornOptions {
    * about a second of simulated time to start, and its poses carry its error.
    */
   tracking?: 'stand-in' | 'vio';
+  /**
+   * With `tracking: 'vio'`, where the tracker gets the points it follows.
+   * `'emulated'` (default): from a stand-in for the tracking cameras, which
+   * projects points of the room. `'images'`: the tracking cameras take
+   * pictures of the room, drawn with WebGL at every exposure, and the tracker
+   * finds and follows its points in them, as on a device. That costs about ten
+   * milliseconds of real time for each simulated exposure with a graphics
+   * card, and ten times that where the browser draws in software; and a run
+   * then repeats exactly on one machine but not from one graphics card to
+   * another.
+   */
+  features?: 'emulated' | 'images';
   /**
    * What `performance.now()` tells the page. `'simulated'` gives the headset's
    * clock, so that an app which times its animation with it moves in step with
@@ -199,7 +213,14 @@ export class Unworn {
   private readonly options: Required<
     Omit<
       UnwornOptions,
-      'device' | 'world' | 'seed' | 'tracking' | 'pinned' | 'renderScale' | 'depthTexture'
+      | 'device'
+      | 'world'
+      | 'seed'
+      | 'tracking'
+      | 'features'
+      | 'pinned'
+      | 'renderScale'
+      | 'depthTexture'
     >
   >;
   private readonly uninstallWebXR: () => void;
@@ -239,6 +260,10 @@ export class Unworn {
   /** The commands run one after another: each waits here for the one before. */
   private queue: Promise<unknown> = Promise.resolve();
   private gl: GL | null = null;
+  /** Draws the room: shared by the tracking cameras' pictures and the headset's views. */
+  private worldRenderer: WorldRenderer | null = null;
+  /** Takes the tracking cameras' pictures, with `features: 'images'`; null otherwise. */
+  trackingCameras: TrackingCameraRenderer | null = null;
   private root: HTMLElement | null = null;
   private canvas: HTMLCanvasElement | null = null;
   private status: HTMLElement | null = null;
@@ -279,11 +304,27 @@ export class Unworn {
               height: Math.max(16, Math.round(device.eyeBuffer.height * scale)),
             },
           };
+    const world = options.world ?? createLivingRoom(options.seed ?? 1);
+    const tracking = options.tracking ?? 'stand-in';
+    // The real clock, taken before the page's time is simulated: for timing the work itself.
+    const performance = globalThis.performance;
+    const realNow = performance ? performance.now.bind(performance) : () => Date.now();
+    if (tracking === 'vio' && options.features === 'images') {
+      // The tracking cameras take pictures from the first instant: they need the context now.
+      const gl = this.context();
+      this.worldRenderer = new WorldRenderer(gl, world);
+      this.trackingCameras = new TrackingCameraRenderer(gl, world, {
+        worldRenderer: this.worldRenderer,
+        clock: realNow,
+      });
+    }
     this.headset = new Headset({
       profile,
-      world: options.world ?? createLivingRoom(options.seed ?? 1),
+      world,
       seed: options.seed ?? 1,
-      tracking: options.tracking ?? 'stand-in',
+      tracking,
+      sensors: this.trackingCameras ? { images: this.trackingCameras } : undefined,
+      tracker: this.trackingCameras ? { frontEnd: { clock: realNow } } : undefined,
     });
     this.runtime = new HeadsetRuntime(this.headset, {
       capture: (frame, submission, opaque) => this.capture(frame, submission, opaque),
@@ -678,18 +719,27 @@ export class Unworn {
     this.sessionEnded();
     this.view?.dispose();
     this.view = null;
+    this.trackingCameras?.dispose();
+    this.trackingCameras = null;
     const scope = globalThis as { unworn?: Unworn };
     if (scope.unworn === this) delete scope.unworn;
   }
 
   // ------------------------------------------------------------------- the session
 
+  /** The WebGL context everything of the headset is drawn with, made when first needed. */
+  private context(): GL {
+    if (!this.gl) {
+      this.canvas = document.createElement('canvas');
+      this.gl = createContext(this.canvas);
+    }
+    return this.gl;
+  }
+
   private ensureView(): HeadsetView {
-    if (this.view) return this.view;
-    const canvas = document.createElement('canvas');
-    this.canvas = canvas;
-    this.gl = createContext(canvas);
-    this.view = new HeadsetView(this.gl, this.headset);
+    this.view ??= new HeadsetView(this.context(), this.headset, {
+      worldRenderer: this.worldRenderer ?? undefined,
+    });
     return this.view;
   }
 

@@ -7,6 +7,7 @@ import {
 import { pose, quat, v3 } from '../math/index.js';
 import { NS_PER_MS, NS_PER_S } from '../sim/clock.js';
 import { createLivingRoom } from '../sim/room.js';
+import { DotImageSource } from '../sim/testing/dot-images.js';
 import { TrackingSensors } from '../sim/tracking-sensors.js';
 import { Wearer } from '../sim/wearer.js';
 import { Headset, type HeadsetOptions } from './headset.js';
@@ -198,5 +199,98 @@ describe('VioHeadTracker', () => {
     const worst = run(h, 6);
     expect(worst.positionMm).toBeLessThan(40);
     expect(h.trackingError.orientationDeg).toBeLessThan(0.5);
+  });
+});
+
+describe('VioHeadTracker on pictures from the tracking cameras', () => {
+  // No graphics card here: the pictures show dots where points of the room are, which is
+  // enough for the feature tracker to have something to find and follow.
+  const pictures = () => DotImageSource.inRoom(world, 900);
+
+  it('finds its features in the pictures, and tracks the head from them', () => {
+    const source = pictures();
+    const h = make({ sensors: { images: source } });
+    const tracker = h.tracker as VioHeadTracker;
+    expect(tracker.features).toBe('images');
+    expect(tracker.frontEnd).not.toBeNull();
+    expect(h.sensors!.features).toBe('images');
+    expect(h.sensors!.frontEnd).toBeNull();
+
+    // Which point of the room each feature is, from the simulator; and that no id is used twice.
+    const truth = h.sensors!.featureTruth;
+    truth.record = true;
+    const retired = new Set<number>();
+    let live = new Set<number>();
+    let reused = 0;
+    let frames = 0;
+    let features = 0;
+    const watch = () => {
+      const frame = tracker.lastFeatures;
+      if (!truth.observe(frame) || !frame) return;
+      const now = new Set(frame.observations.map((o) => o.id));
+      for (const id of now) if (retired.has(id)) reused++;
+      for (const id of live) if (!now.has(id)) retired.add(id);
+      live = now;
+      frames++;
+      features += frame.observations.length;
+    };
+    const advance = (ms: number) => {
+      const worst = { positionMm: 0, orientationDeg: 0 };
+      for (let t = 0; t < ms; t += 10) {
+        h.advance(10 * NS_PER_MS);
+        watch();
+        const e = h.trackingError;
+        worst.positionMm = Math.max(worst.positionMm, e.positionMm);
+        worst.orientationDeg = Math.max(worst.orientationDeg, e.orientationDeg);
+      }
+      return worst;
+    };
+
+    advance(1500);
+    expect(tracker.tracking).toBe(true);
+    h.wearer.enqueue(...lookAround);
+    advance(4000);
+    expect(h.trackingError.orientationDeg).toBeLessThan(0.5);
+    h.wearer.enqueue(
+      { type: 'shake', axis: 'yaw', amplitude: 0.35, hz: 1.5, cycles: 3 },
+      { type: 'walkTo', x: 1.2, z: 1.0 },
+    );
+    const worst = advance(5000);
+    expect(worst.positionMm).toBeLessThan(40);
+    expect(worst.orientationDeg).toBeLessThan(1);
+
+    // A picture was taken at every exposure, 30 a second, and every one reached the filter.
+    expect(source.exposures.length).toBeGreaterThanOrEqual(315);
+    expect(source.exposures.length).toBeLessThanOrEqual(316);
+    expect(frames).toBeGreaterThan(300);
+    expect(tracker.vio.diagnostics().totals.framesProcessed).toBeGreaterThan(280);
+    expect(features / frames).toBeGreaterThan(100);
+    expect(reused).toBe(0);
+    expect(retired.size).toBeGreaterThan(100);
+    // The dots are where the lens model puts them, and the tracker finds them there.
+    const measured = truth.summary();
+    expect(measured.measuredTracks).toBeGreaterThan(200);
+    expect(measured.coreRmsPixels).toBeLessThan(0.15);
+    expect(measured.outlierFraction).toBeLessThan(0.03);
+  });
+
+  it('gives the same run for the same seed', () => {
+    const at = (seed: number) => {
+      const h = make({ seed, sensors: { images: pictures() } });
+      h.wearer.enqueue({ type: 'wait', seconds: 1 }, ...lookAround);
+      // One long step: every exposure inside it still gets its picture.
+      h.advance(3 * NS_PER_S);
+      const tracker = h.tracker as VioHeadTracker;
+      return {
+        p: Array.from(tracker.poseAt(h.nowNs, false).p),
+        features: tracker.lastFeatures!.observations.map((o) => [o.id, o.u, o.v]),
+      };
+    };
+    const a = at(5),
+      b = at(5),
+      c = at(6);
+    expect(a.features.length).toBeGreaterThan(100);
+    expect(a).toEqual(b);
+    expect(a.p).not.toEqual(c.p);
   });
 });

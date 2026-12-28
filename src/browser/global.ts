@@ -10,8 +10,8 @@
  *
  * Options come from `data-` attributes of the script tag
  * (`data-device="glasses"`, `data-clock="manual"`, `data-tracking="vio"`,
- * `data-seed="7"`, `data-render-scale="0.5"`, `data-overlay="false"`,
- * `data-controls="false"`), or from
+ * `data-features="images"`, `data-seed="7"`, `data-render-scale="0.5"`,
+ * `data-overlay="false"`, `data-controls="false"`), or from
  * an object in `window.UNWORN_OPTIONS` set before the script runs.
  * `data-install="false"` only defines `window.Unworn`.
  */
@@ -26,6 +26,7 @@ function fromAttributes(data: DOMStringMap): UnwornOptions {
   if (data.device) options.device = data.device as DeviceProfileName;
   if (data.clock === 'manual' || data.clock === 'realtime') options.clock = data.clock;
   if (data.tracking === 'vio' || data.tracking === 'stand-in') options.tracking = data.tracking;
+  if (data.features === 'images' || data.features === 'emulated') options.features = data.features;
   if (data.seed !== undefined && Number.isFinite(Number(data.seed)))
     options.seed = Number(data.seed);
   if (data.renderScale !== undefined && Number.isFinite(Number(data.renderScale)))

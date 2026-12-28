@@ -12,7 +12,10 @@ import {
 } from '../src/display/profile.js';
 import { createContext, type GL } from '../src/gl/gl.js';
 import { HeadsetView, type Rect, type Viewport } from '../src/gl/headset-view.js';
+import { TrackingCameraRenderer } from '../src/gl/tracking-cameras.js';
+import { WorldRenderer } from '../src/gl/world-renderer.js';
 import { Headset, defaultSwitches, type StageSwitches } from '../src/headset/headset.js';
+import { VioHeadTracker } from '../src/headset/vio-tracker.js';
 import { NS_PER_MS } from '../src/sim/clock.js';
 import { createLivingRoom } from '../src/sim/room.js';
 import { Autopilot, nod, shake } from './autopilot.js';
@@ -47,8 +50,21 @@ try {
 const world = createLivingRoom();
 // `?tracker=vio` runs the headset's own head tracker in place of the perfect stand-in.
 const tracking = params.get('tracker') === 'vio' ? 'vio' : 'stand-in';
-const headset = new Headset({ profile, world, tracking });
-const view = new HeadsetView(gl, headset);
+// `&features=images`: its tracking cameras take pictures of the room, and the tracker finds the
+// points it follows in them. Otherwise those points are emulated, with no pictures behind them.
+const fromImages = tracking === 'vio' && params.get('features') === 'images';
+const worldRenderer = fromImages ? new WorldRenderer(gl, world) : undefined;
+const trackingCameras = worldRenderer
+  ? new TrackingCameraRenderer(gl, world, { worldRenderer })
+  : null;
+const headset = new Headset({
+  profile,
+  world,
+  tracking,
+  sensors: trackingCameras ? { images: trackingCameras } : undefined,
+  tracker: trackingCameras ? { frontEnd: { clock: () => performance.now() } } : undefined,
+});
+const view = new HeadsetView(gl, headset, { worldRenderer });
 const autopilot = new Autopilot(headset.wearer, {
   object: [headset.probe[0], headset.probe[1], headset.probe[2]],
   wallPanel: world.anchors.wallPanel as [number, number, number],
@@ -57,7 +73,7 @@ const autopilot = new Autopilot(headset.wearer, {
 autopilot.enabled = params.get('auto') !== '0';
 
 // For the browser console and for scripts that drive the page.
-Object.assign(window, { headset, view, autopilot });
+Object.assign(window, { headset, view, autopilot, trackingCameras });
 
 // ------------------------------------------------------------------- the stages
 
@@ -206,16 +222,20 @@ function buildControls(): void {
   });
 
   const tracker = $<HTMLSelectElement>('tracker');
-  tracker.value = tracking;
+  tracker.value = fromImages ? 'vio-images' : tracking;
   tracker.addEventListener('change', () => {
     const next = new URLSearchParams(location.search);
-    if (tracker.value === 'vio') next.set('tracker', 'vio');
-    else next.delete('tracker');
+    if (tracker.value === 'stand-in') next.delete('tracker');
+    else next.set('tracker', 'vio');
+    if (tracker.value === 'vio-images') next.set('features', 'images');
+    else next.delete('features');
     location.search = next.toString();
   });
   $('tracker-note').textContent = headset.tracker.standIn
     ? 'A stand-in: it reads the simulator’s true head pose, which no device can. What you see is the display path on its own.'
-    : 'The headset finds its own way, from an inertial sensor and two tracking cameras, and its error is in the picture. One stand-in remains: the points the cameras follow are projected from the room, not yet found in camera images.';
+    : headset.sensors?.features === 'images'
+      ? 'The headset finds its own way, from an inertial sensor and the pictures its two tracking cameras take of the room, and its error is in the picture. The points it follows are found in those pictures; none is handed to it.'
+      : 'The headset finds its own way, from an inertial sensor and two tracking cameras, and its error is in the picture. One stand-in remains: the points the cameras follow are projected from the room, not found in camera pictures. Choose “from camera pictures” above to remove it.';
   $('row-tracker').hidden = headset.tracker.standIn;
   $('stage-features').hidden = headset.sensors === null;
 
@@ -506,6 +526,7 @@ const featureTrails = new Map<number, number[]>();
 let featuresDrawnNs = -1;
 
 function drawFeatures(): void {
+  if (headset.sensors?.features === 'images') return drawCameraPicture();
   const exposure = headset.sensors?.lastExposure;
   if (!exposure || exposure.tNs === featuresDrawnNs) return;
   featuresDrawnNs = exposure.tNs;
@@ -554,6 +575,60 @@ function drawFeatures(): void {
   }
   $('features-note').textContent =
     `${seen.size} points followed from frame to frame. Green ones are seen by both cameras.`;
+}
+
+// The same thumbnail when the cameras take pictures: the left camera's picture as the feature
+// tracker last saw it, and on it the points the tracker found and follows.
+const picture = document.createElement('canvas');
+let pictureDrawnNs = -1;
+
+function drawCameraPicture(): void {
+  const frontEnd = headset.tracker instanceof VioHeadTracker ? headset.tracker.frontEnd : null;
+  const exposure = frontEnd?.lastImages;
+  if (!frontEnd || !exposure || exposure.tNs === pictureDrawnNs) return;
+  pictureDrawnNs = exposure.tNs;
+  const context = featureCanvas.getContext('2d');
+  const image = exposure.images[0];
+  if (!context || !image) return;
+  const size = featureCanvas.width;
+  const scale = size / image.width;
+  const top = (size - image.height * scale) / 2;
+
+  // The 8-bit grey picture, as it came from the camera.
+  picture.width = image.width;
+  picture.height = image.height;
+  const pictureContext = picture.getContext('2d');
+  if (!pictureContext) return;
+  const pixels = pictureContext.createImageData(image.width, image.height);
+  const rgba = new Uint32Array(pixels.data.buffer);
+  for (let i = 0; i < rgba.length; i++) rgba[i] = 0xff000000 | (image.data[i] * 0x010101);
+  pictureContext.putImageData(pixels, 0, 0);
+  context.fillStyle = '#05070a';
+  context.fillRect(0, 0, size, size);
+  context.drawImage(picture, 0, top, size, image.height * scale);
+
+  const features = frontEnd.tracker.features(0);
+  context.lineWidth = 1;
+  for (const feature of features) {
+    // Green: followed in both cameras, so its distance is known at once. Amber: in this one only.
+    const color = feature.stereo ? '#8dff73' : '#f5b942';
+    const trail = feature.history;
+    const n = Math.min(trail.length, 16);
+    if (n >= 4) {
+      context.strokeStyle = color;
+      context.globalAlpha = 0.7;
+      context.beginPath();
+      for (let i = trail.length - n; i < trail.length; i += 2) {
+        context.lineTo(trail[i] * scale, top + trail[i + 1] * scale);
+      }
+      context.stroke();
+    }
+    context.globalAlpha = 1;
+    context.fillStyle = color;
+    context.fillRect(feature.u * scale - 1.5, top + feature.v * scale - 1.5, 3, 3);
+  }
+  $('features-note').textContent =
+    `The left camera's picture, and the ${features.length} points the tracker found in it and follows. Green ones it also follows in the right camera.`;
 }
 
 let trackerStarted = true;

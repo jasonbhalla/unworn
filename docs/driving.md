@@ -423,7 +423,10 @@ The page is given what a device would give it: poses that are predictions for th
 will be shown, frames at the display's rate, controllers on arms. With `--tracking vio` the head
 pose comes from the headset's own tracker, working from simulated cameras and an inertial sensor,
 and carries its error (millimetres, and tenths of a degree); the default gives the page the exact
-pose, which is what a test of an app usually wants. [The README](../README.md#what-works-today)
+pose, which is what a test of an app usually wants. With `--features images` as well, the tracker
+finds the points it follows in pictures that those cameras take of the room, which costs about
+10 ms of real time for each exposure with a graphics card and about ten times that without;
+`status` says which is in use (`tracking.features`). [The README](../README.md#what-works-today)
 lists the stand-ins that remain, and [docs/webxr.md](webxr.md) what the WebXR layer does and does
 not offer.
 

@@ -13,8 +13,9 @@
 > and its effect measured), a WebXR device, so that an unmodified WebXR app runs on the simulated
 > headset, and a command-line tool and MCP server that open a WebXR page on it in headless
 > Chrome and drive the wearer. The headset's own head tracker runs too, from a simulated inertial sensor and
-> tracking cameras, with one stand-in left: the camera features are projected from the room, not yet
-> found in rendered images. The explorer starts with perfect tracking (the simulator's true head
+> tracking cameras. In a browser it can work as a device does, finding the points it follows in
+> pictures that its cameras take of the room; by default, and always in Node, those points are
+> projected from the room (a stand-in). The explorer starts with perfect tracking (the simulator's true head
 > pose) and has a menu to switch to the real tracker. See [what works today](#what-works-today) and
 > the [roadmap](#roadmap).
 
@@ -280,8 +281,9 @@ of a stereo pair, and checked against the motion of the camera so that points on
 thrown out. On a 60-frame stereo sequence of rendered images the positions it reports are off by
 0.04 pixels (median), and a stereo frame with 150 features in each camera takes 4.3 ms in Node.
 [docs/feature-tracking.md](docs/feature-tracking.md) explains each step, what was measured with
-and without it, and what it cannot do; so far it has been measured on rendered views of textured
-planes only.
+and without it, and what it cannot do. It has been measured on rendered views of textured planes
+and, inside the simulated headset, on pictures of the room taken by the headset's own cameras; not
+yet on images from a real camera.
 
 **In the headset.** `new Headset({ tracking: 'vio' })`, or the Head tracking menu in the explorer
 (`?tracker=vio`), runs the filter as the headset's head tracker
@@ -301,11 +303,27 @@ has no map to hold on to. A virtual object 2 m away is then 5 to 15′ off its m
 against 0.6′ with perfect tracking: the tracker, not the display path, is now what moves it. Keeping
 landmarks in the filter's state is the next step for that.
 
-Two stand-ins remain in this mode, and the code names both. The camera features are projected
-from points scattered over the room's surfaces, hidden when something is in the way and given
-pixel noise ([`src/sim/emulated-front-end.ts`](src/sim/emulated-front-end.ts)), not yet found by
-the feature tracker in rendered camera images. And the tracker's frame is lined up with the room
-once, when tracking starts, so that the demo's content has a place to be.
+**From camera pictures.** With `features: 'images'` (`?tracker=vio&features=images` or the Head
+tracking menu in the explorer, `--features images` on the command line) the tracking cameras take
+a picture of the room at every exposure, drawn with WebGL through each camera's own lens model and
+given sensor noise, with the wearer's own arms and hands in view, and the feature tracker finds
+and follows its points in them: about 147 in each picture, placed to 0.26 px. Measured with the
+mixed-reality profile over five seeds, the position error is then 3.4 to 5.9 mm (root mean square)
+while standing, looking around, shaking the head and walking round the room, against 5.5 to
+18.7 mm with emulated features on the same runs. An exposure costs about 10 ms of real time with a
+graphics card and about ten times that where the browser draws in software, and a run then repeats
+exactly on one machine, not from one graphics card to another. Looking up at the bare ceiling
+leaves the tracker nothing to follow: its position drifts by more than half a metre in eight
+seconds, and it does not yet report that it is lost.
+[docs/feature-tracking.md](docs/feature-tracking.md#on-the-headsets-own-cameras) has the
+measurements.
+
+Without that choice, which is the default and the only way in Node, one stand-in remains in what
+the tracker senses, and the code names it: the camera features are projected from points scattered
+over the room's surfaces, hidden when something is in the way and given pixel noise
+([`src/sim/emulated-front-end.ts`](src/sim/emulated-front-end.ts)). Either way, the tracker's
+frame is lined up with the room once, when tracking starts, so that the demo's content has a place
+to be.
 
 ## Roadmap
 
@@ -324,13 +342,15 @@ once, when tracking starts, so that the demo's content has a place to be.
       a timeline of each frame's journey, both eyes side by side.
 - [ ] **Sensors.** Done: an inertial sensor on the wearer's head with white noise and wandering
       bias; pinhole and fisheye camera models; tracking cameras described in each device profile;
-      ray casting against the room. To come: tracking camera images rendered from the room, with
-      realistic exposure and timing.
+      ray casting against the room; tracking camera images drawn from the room through each
+      camera's lens model, with sensor noise. To come: motion blur, rolling shutter and exposure
+      control in those images.
 - [ ] **Head tracking.** Done: the visual-inertial odometry filter; finding and following features
-      in camera images, measured on rendered images; the filter running inside the headset on its
-      simulated sensors, with camera features projected from the room. To come: the feature tracker
-      working on the headset's own camera images, landmarks kept in a map so that the head holds
-      still at rest and comes back to the same place (in progress), tests on recorded data sets.
+      in camera images; the filter running inside the headset on its simulated sensors, with
+      camera features either projected from the room or, in a browser, found by the feature
+      tracker in the headset's own camera images. To come: landmarks kept in a map so that the
+      head holds still at rest and comes back to the same place (in progress), knowing when
+      tracking is lost, tests on recorded data sets.
 - [ ] **WebXR device.** Done: the WebXR Device API with the gamepad, augmented-reality, hit-test
       and hand-input modules, written from the specifications; the headset as its device; a
       three.js example; a single file to load with one script tag; checked with A-Frame,

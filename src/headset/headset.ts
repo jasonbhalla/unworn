@@ -25,6 +25,15 @@
  * image being shown and the app and video frames it was made from. Simulated
  * time can therefore run far faster than real time when nothing is watching,
  * which is how tests and agents use it.
+ *
+ * One thing is an exception, and only when it is asked for. Given a source of
+ * pictures (`sensors.images`), the tracking cameras take a picture at every
+ * exposure, and the head tracker finds its way from those pictures. The
+ * pictures are part of what the headset senses, so they are made at each
+ * exposure whether or not anything is watching, and a simulated second then
+ * costs what thirty exposures cost to draw and to track. The source is handed
+ * in by whoever has a graphics context: nothing here knows how a picture is
+ * drawn.
  */
 
 import { m3, pose, quat, v3 } from '../math/index.js';
@@ -99,7 +108,12 @@ export interface HeadsetOptions {
    * alone. `headset.tracker` can also be replaced after construction.
    */
   tracking?: 'stand-in' | 'vio';
-  /** Settings for the `'vio'` tracker and for the simulated sensors it works from. */
+  /**
+   * Settings for the `'vio'` tracker and for the simulated sensors it works
+   * from. With `sensors.images` (something that draws the tracking cameras'
+   * pictures, such as `TrackingCameraRenderer`), the tracker finds its features
+   * in those pictures; without, they are emulated.
+   */
   tracker?: VioHeadTrackerOptions;
   sensors?: TrackingSensorsOptions;
   /**
@@ -343,10 +357,13 @@ export class Headset {
     });
     this.hands = new Hands(this.wearer, { seed: options.seed ?? 1, ...options.hands });
     if (options.tracking === 'vio') {
-      this.sensors = new TrackingSensors(this.wearer, options.world, profile, {
-        seed: options.seed ?? 1,
-        ...options.sensors,
-      });
+      this.sensors = new TrackingSensors(
+        this.wearer,
+        options.world,
+        profile,
+        { seed: options.seed ?? 1, ...options.sensors },
+        this.hands,
+      );
       this.tracker = new VioHeadTracker(this.sensors, options.tracker);
     } else {
       this.sensors = null;

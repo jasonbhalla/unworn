@@ -21,6 +21,7 @@ import {
   type PanelFrame,
   type VideoFrame,
 } from '../headset/headset.js';
+import { VioHeadTracker } from '../headset/vio-tracker.js';
 import { CapturePass, type CaptureRect, type ImageSource } from './capture.js';
 import { ComposePass, EyePass, MAX_EYE_SAMPLES, PresentPass } from './compositor.js';
 import { DepthSensorPass, VideoWarpPass } from './depth.js';
@@ -122,13 +123,19 @@ export class HeadsetView {
   /** The camera of the outside view. Change its fields to move it. */
   readonly orbit: OrbitCamera;
 
+  /**
+   * `shared.worldRenderer`: a renderer of the headset's room that already
+   * exists on this context (the tracking cameras' pictures are drawn with one
+   * before the headset is made), to use in place of a second copy.
+   */
   constructor(
     private readonly gl: GL,
     readonly headset: Headset,
+    shared: { worldRenderer?: WorldRenderer } = {},
   ) {
     const { profile, world } = headset;
     const pass = new FullscreenPass(gl);
-    this.worldRenderer = new WorldRenderer(gl, world);
+    this.worldRenderer = shared.worldRenderer ?? new WorldRenderer(gl, world);
     this.composePass = new ComposePass(gl, pass);
     this.eyePass = new EyePass(gl, pass);
     this.presentPass = new PresentPass(gl, pass);
@@ -545,18 +552,35 @@ export class HeadsetView {
           !h.tracker.standIn && h.tracker.tracking !== false
             ? pose.compose(h.tracker.worldFromLocal, h.tracker.poseAt(h.nowNs, false))
             : undefined,
-        followed: h.sensors
-          ? {
-              positions: h.sensors.frontEnd.landmarks.positions,
-              indices: h.sensors.frontEnd.followed.keys(),
-            }
-          : undefined,
+        followed: this.followed(),
       },
       this.orbit,
       Math.max(2, Math.round(viewport.width)),
       Math.max(2, Math.round(viewport.height)),
     );
     this.present(texture, viewport, 'color');
+  }
+
+  /**
+   * The points of the room the head tracker is following, for the outside
+   * view. The tracker does not know where they are; the simulator does.
+   */
+  private followed(): { positions: ArrayLike<number>; indices: Iterable<number> } | undefined {
+    const h = this.headset;
+    const sensors = h.sensors;
+    if (!sensors) return undefined;
+    if (sensors.frontEnd) {
+      // Emulated features: each is a landmark of the room.
+      return {
+        positions: sensors.frontEnd.landmarks.positions,
+        indices: sensors.frontEnd.followed.keys(),
+      };
+    }
+    // Features found in pictures: the point of the room each was first seen at.
+    const truth = sensors.featureTruth;
+    if (h.tracker instanceof VioHeadTracker) truth.observe(h.tracker.lastFeatures);
+    const positions = truth.positions();
+    return { positions, indices: Array.from({ length: positions.length / 3 }, (_, i) => i) };
   }
 
   /** Draw the raw image on one eye's panel: what the lens will then bend. */

@@ -45,6 +45,9 @@ versions will follow [Semantic Versioning](https://semver.org/) once there is a 
 
 ### Fixed
 
+- Sunlight no longer leaks along the junctions of the room's walls, floor and ceiling as a thin
+  bright line (the shadow map's depth bias let it through). Every view of the room changes by
+  that line.
 - `enter_xr` (and `open --enter`) looked for the page's XR button once, and failed on a page that
   makes its button a moment after loading: on the first visit to a development server, or while
   the page asks what is supported. It now keeps looking for five seconds (`waitMs`).
@@ -58,6 +61,18 @@ versions will follow [Semantic Versioning](https://semver.org/) once there is a 
 
 ### Added
 
+- Tracking camera pictures. With `features: 'images'` (an option of `install()`,
+  `data-features="images"` on the script tag, `--features images` of `unworn open`, "Own tracker,
+  from camera pictures" in the explorer's Head tracking menu or `?tracker=vio&features=images`),
+  the headset's tracking cameras take a picture of the room at every exposure, drawn with WebGL
+  through each camera's own lens model (ideal pinhole, distorted pinhole or fisheye) with shot and
+  read noise, and the head tracker finds and follows its features in those pictures instead of
+  being given points projected from the room. The explorer's Tracking camera thumbnail then shows
+  the left camera's picture with the points being followed, and `status` says which kind of
+  features is in use. Emulated features remain the default, and the only kind in Node.
+  `docs/feature-tracking.md` ("On the headset's own cameras") has what was measured: agreement of
+  the pictures with the lens model, tracking error against emulated features, cost, and where it
+  fails.
 - A guided tour in the explorer (**Take the tour**, or `?tour` in the address): it switches the
   parts of the headset off one at a time, moves the wearer's head so that each effect shows, and
   says what to look at, with the measured error beside it. It follows the device that is chosen,

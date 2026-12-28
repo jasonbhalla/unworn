@@ -108,6 +108,11 @@ const browserTools: ToolSpec[] = [
           ['stand-in', 'vio'],
           'stand-in',
         ),
+        features: s.choice(
+          'With tracking "vio", where the tracker gets the points it follows. "emulated": from a stand-in for its cameras, which projects points of the room. "images": its tracking cameras take pictures of the room and the tracker finds the points in them, as on a device; slower, and a run then repeats exactly on one machine but not from one graphics card to another.',
+          ['emulated', 'images'],
+          'emulated',
+        ),
         clock: s.choice(
           '"manual": simulated time moves only while a command runs (reproducible). "realtime": it follows the clock, for watching with a window.',
           ['manual', 'realtime'],
@@ -389,6 +394,7 @@ export class Toolbox {
       url: a.url,
       device: a.device,
       tracking: a.tracking,
+      features: a.features,
       clock: a.clock,
       seed: a.seed,
       renderScale: a.renderScale,

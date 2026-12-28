@@ -87,6 +87,18 @@ float sunVisibility(float ndl) {
   return sum / 9.0;
 }
 
+// The shell of the room has no thickness. Where two of its surfaces meet, a point on one
+// is within the shadow map's depth bias of the other, and the map cannot tell that it is
+// in shadow: sunlight would leak in along the junction as a thin bright line. No sunlight
+// reaches a junction of the shell (it comes in through the window), so it is faded out
+// within a few centimetres of one.
+float awayFromJunctions() {
+  vec3 d = min(vWorld - uRoomMin, uRoomMax - vWorld);
+  // The middle one of the three distances to the shell: small only where two surfaces meet.
+  float middle = max(min(d.x, d.y), min(max(d.x, d.y), d.z));
+  return smoothstep(0.035, 0.07, middle);
+}
+
 // Darkening toward the corners of the room: a stand-in for ambient occlusion.
 float cornerOcclusion(vec3 n) {
   vec3 d = min(vWorld - uRoomMin, uRoomMax - vWorld);
@@ -106,7 +118,7 @@ void main() {
   vec3 albedo = texture(uTextures, vec3(vUv, vLayer)).rgb * vTint * uTintOverride;
   float ndl = max(dot(n, -uSunDir), 0.0);
   vec3 light = mix(uGround, uSky, n.y * 0.5 + 0.5) * cornerOcclusion(n);
-  light += uSunColor * ndl * sunVisibility(ndl);
+  light += uSunColor * ndl * sunVisibility(ndl) * awayFromJunctions();
   for (int i = 0; i < uLampCount; i++) {
     vec3 toLamp = uLampPos[i] - vWorld;
     float d2 = dot(toLamp, toLamp);

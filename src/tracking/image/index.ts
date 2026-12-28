@@ -6,7 +6,9 @@
  * The parts it is made of are exported too, each usable on its own: the image
  * pyramid, the FAST corner detector and the grid that spreads corners over the
  * image, the pyramidal Lucas–Kanade tracker, anchor patches for drift-free
- * tracks, and the geometric tests that reject wrong matches.
+ * tracks, and the geometric tests that reject wrong matches. `ImageFrontEnd`
+ * is the tracker as a headset runs it: fed the pictures of each exposure and
+ * the gyroscope's samples, it works out the turn between two exposures itself.
  *
  * docs/feature-tracking.md explains how it works.
  */
@@ -57,6 +59,14 @@ export {
   type TrackRequest,
 } from './lk.js';
 export { AnchorStore, DEFAULT_ANCHOR_OPTIONS, type AnchorOptions } from './anchor.js';
+
+export {
+  GyroIntegrator,
+  ImageFrontEnd,
+  overlappingPairs,
+  type CameraImages,
+  type ImageFrontEndConfig,
+} from './front-end.js';
 
 export { StereoGeometry, radiansPerPixel } from './geometry.js';
 export {
