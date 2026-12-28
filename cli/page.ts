@@ -29,6 +29,11 @@ export interface OpenOptions extends LaunchOptions {
   clock?: 'manual' | 'realtime';
   /** Seed for everything random in the simulation. */
   seed?: number;
+  /**
+   * The size of the frames the page draws, as a fraction of the device's own.
+   * Default 1. Lower it where the browser draws in software.
+   */
+  renderScale?: number;
   /** How long to wait for the page to load, ms. Default 30 000. */
   timeoutMs?: number;
   /** The text of `dist/unworn.js`: the script put into the page. */
@@ -160,6 +165,11 @@ export class HeadsetPage {
     this.stopListening = cdp.on((event) => this.onEvent(event));
   }
 
+  /** True if the browser has no window. */
+  get headless(): boolean {
+    return this.options.headless !== false;
+  }
+
   /** Start a browser, put the simulated headset into the page and load it. */
   static async open(options: OpenOptions): Promise<HeadsetPage> {
     let url: URL | null = null;
@@ -201,7 +211,10 @@ export class HeadsetPage {
         tracking: options.tracking ?? 'stand-in',
         clock: options.clock ?? 'manual',
         seed: options.seed ?? 1,
-        // With a window, a person can take the controls; without one there is nobody to.
+        renderScale: options.renderScale ?? 1,
+        // With a window, a person watches the wearer's view over the page and can take the
+        // controls; without one there is nobody to, and drawing it would only cost time.
+        overlay: !headless,
         controls: !headless,
         // Nobody watches a browser with no window: keep only the pictures that can be looked at.
         pictures: headless ? 'when-needed' : 'always',
@@ -416,11 +429,20 @@ export class HeadsetPage {
     const format = request.format ?? 'png';
     const mimeType = format === 'jpeg' ? 'image/jpeg' : 'image/png';
     if (request.view === 'page') {
-      const { data } = await this.send<{ data: string }>('Page.captureScreenshot', {
-        format,
-        ...(format === 'jpeg' ? { quality: 85 } : {}),
-      });
-      return { data: Buffer.from(data, 'base64'), mimeType };
+      // Without a window nothing is drawn over the page from frame to frame; for the
+      // picture, the page is shown as a person would see it: the wearer's view over it
+      // while a session runs.
+      const overlay = this.headless && (await this.presenting());
+      if (overlay) await this.evaluate('window.unworn.setOverlay(true)');
+      try {
+        const { data } = await this.send<{ data: string }>('Page.captureScreenshot', {
+          format,
+          ...(format === 'jpeg' ? { quality: 85 } : {}),
+        });
+        return { data: Buffer.from(data, 'base64'), mimeType };
+      } finally {
+        if (overlay) await this.evaluate('window.unworn.setOverlay(false)').catch(() => undefined);
+      }
     }
     const url = (await this.evaluate(
       `window.unworn.screenshot(${JSON.stringify({

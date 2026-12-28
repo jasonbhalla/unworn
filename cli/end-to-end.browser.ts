@@ -44,8 +44,11 @@ afterAll(() => {
   server.close();
 });
 
+// A quarter of the device's size for the app's frames: the machines that run these tests for
+// every change have no graphics card, and what is checked here does not need the pixels.
+const SCALE = 0.25;
 const open = (options: Partial<Parameters<typeof HeadsetPage.open>[0]> = {}) =>
-  HeadsetPage.open({ url, bundle, ...options });
+  HeadsetPage.open({ url, bundle, renderScale: SCALE, ...options });
 
 describe('a WebXR page on the simulated headset', () => {
   let page: HeadsetPage;
@@ -230,6 +233,21 @@ describe('opening pages', () => {
     }
   });
 
+  it("asks the page for frames of the device's size, or of the fraction asked for", async () => {
+    for (const [renderScale, expected] of [
+      [1, [2560, 1280]],
+      [0.25, [640, 320]],
+    ] as const) {
+      const page = await open({ device: 'virtual-reality', renderScale });
+      try {
+        await page.enterXR();
+        expect(await page.evaluate('app.framebuffer')).toEqual(expected);
+      } finally {
+        await page.close();
+      }
+    }
+  });
+
   it('finds the button by its words or a selector, and lists the buttons when it cannot', async () => {
     const page = await open({ device: 'mixed-reality' });
     try {
@@ -281,7 +299,15 @@ describe('the command-line tool', () => {
   it('keeps a page open between commands', async () => {
     const folder = mkdtempSync(join(tmpdir(), 'unworn-test-'));
     try {
-      const opened = await unworn('open', url, '--device', 'virtual-reality', '--enter');
+      const opened = await unworn(
+        'open',
+        url,
+        '--device',
+        'virtual-reality',
+        '--render-scale',
+        String(SCALE),
+        '--enter',
+      );
       expect(opened.session).toEqual({ mode: 'immersive-vr', clicked: 'Enter VR' });
 
       const looked = await unworn('look', '--yaw', '-90');
@@ -352,7 +378,12 @@ describe('the command-line tool', () => {
       const listed = await request('tools/list');
       expect(listed.result.tools.length).toBeGreaterThan(15);
 
-      const opened = await tool('open', { url, device: 'virtual-reality', enter: true });
+      const opened = await tool('open', {
+        url,
+        device: 'virtual-reality',
+        renderScale: SCALE,
+        enter: true,
+      });
       expect(opened.isError).toBe(false);
       expect(JSON.parse(opened.content[0].text).session.mode).toBe('immersive-vr');
 

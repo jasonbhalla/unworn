@@ -135,9 +135,36 @@ network). `unworn close` ends it, and it ends by itself after half an hour of no
   `--json '{"yaw": 30}'` gives all the arguments at once.
 - `--headed` on `open` shows the browser window, with the wearer's view over the page, to watch a
   run. `--clock realtime` lets time follow the clock while watching.
-- `--software` on `open` draws in software even where there is a graphics card: slower, and
-  independent of the card and its driver. Without it the graphics card is used if there is one that
-  works, and software otherwise, as on most CI machines.
+- `--render-scale 0.5` on `open` asks the page for smaller frames, and `--software` draws in
+  software even where there is a graphics card: see the next section.
+
+### On a machine with no graphics card
+
+Most continuous-integration machines have none, and the browser then draws in software. The
+simulation costs the same there; what costs is the page's own drawing, at 1280 × 1280 pixels an
+eye, 90 times for every simulated second. `--render-scale` shrinks the frames the page is asked
+for (the device's size times that factor), which is the lever to pull. Three simulated seconds of a
+small WebXR page (`wait --ms 3000`), on one desktop machine:
+
+| Drawing                         | Real time |
+| ------------------------------- | --------: |
+| Graphics card                   |    0.09 s |
+| Software, full size             |     2.7 s |
+| Software, `--render-scale 0.5`  |     0.8 s |
+| Software, `--render-scale 0.25` |     0.3 s |
+
+A CI machine is several times slower than that at drawing in software. This repository's own
+browser tests run at a quarter of the size for that reason.
+
+Two things are done differently where nobody watches (a browser with no window): of the frames a
+page draws, only those that can still be on the display when a command returns are copied into the
+headset, and where handing the page's canvas over to the browser is slow, the page's own tasks
+(timers, messages) get their turn less often than after every frame. Neither changes what the
+commands report.
+
+`--software` draws the page's WebGL in software on a machine that has a graphics card, to get the
+pictures a machine without one gets. (The times above are for no graphics card at all, which is
+slower than this switch alone.)
 
 If the browser will not start, the message carries the browser's own words. In a container, Chrome
 often cannot set up its sandbox; in one that you trust, `UNWORN_CHROME_ARGS=--no-sandbox` passes

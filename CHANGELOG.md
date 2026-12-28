@@ -40,6 +40,8 @@ versions will follow [Semantic Versioning](https://semver.org/) once there is a 
   so a run repeats exactly. The browser is driven over the DevTools debugging pipe and the MCP
   server is written against the specification (revision 2026-07-28 and the earlier revisions),
   both with no dependencies. See `docs/driving.md`.
+- `renderScale` (`unworn open --render-scale 0.5`): the size of the frames the page is asked to
+  draw, as a fraction of the device's own, for browsers that draw in software.
 - `dist/unworn.js`, a single file that puts Unworn on a page with one script tag, and
   `dist/unworn.mjs` for bundlers (`npm run build:lib`).
 - End-to-end tests in a real browser (`npm run test:browser`).

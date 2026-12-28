@@ -101,6 +101,10 @@ const browserTools: ToolSpec[] = [
           'manual',
         ),
         seed: s.integer('Seed for everything random in the simulation.', { default: 1 }),
+        renderScale: s.number(
+          "The size of the frames the page draws, as a fraction of the device's own (1280 x 1280 pixels an eye on the headsets). Where the browser draws in software, as on most CI machines, 0.5 makes the page's drawing about four times cheaper, for a coarser picture.",
+          { minimum: 0.05, maximum: 1, default: 1 },
+        ),
         width: s.integer('Width of the browser window in pixels.', {
           minimum: 320,
           maximum: 3840,
@@ -309,6 +313,7 @@ export class Toolbox {
       tracking: a.tracking,
       clock: a.clock,
       seed: a.seed,
+      renderScale: a.renderScale,
       width: a.width,
       height: a.height,
       headless: a.headed !== true,

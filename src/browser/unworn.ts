@@ -51,6 +51,14 @@ export interface UnwornOptions {
   /** Ask for a user gesture before an immersive session, as a browser does. Default false. */
   requireUserActivation?: boolean;
   /**
+   * The size of the frames the page is asked to draw, as a fraction of the
+   * device's own (1280 × 1280 pixels an eye on the headsets). Default 1. A
+   * browser that draws in software, as on most continuous-integration
+   * machines, spends its time filling those pixels: 0.5 makes the page's
+   * drawing about four times cheaper, for a coarser picture.
+   */
+  renderScale?: number;
+  /**
    * How the headset knows where the head is. `'stand-in'` (default): it is told
    * the true pose, so the page gets exact poses. `'vio'`: the headset's own
    * tracker, working from the simulated cameras and inertial sensor; it needs
@@ -125,10 +133,20 @@ export class Unworn {
   view: HeadsetView | null = null;
 
   private readonly options: Required<
-    Omit<UnwornOptions, 'device' | 'world' | 'seed' | 'tracking' | 'pinned'>
+    Omit<UnwornOptions, 'device' | 'world' | 'seed' | 'tracking' | 'pinned' | 'renderScale'>
   >;
   private readonly uninstallWebXR: () => void;
   private restorePageTime: (() => void) | null = null;
+  /** The real clock, ms: `performance.now()` as it was before this page's time was simulated. */
+  private realNow: () => number = () => Date.now();
+  /** When the page's own tasks last had their turn, and how long that took, in real ms. */
+  private lastYield = 0;
+  private yieldCost = 0;
+  /** True if simulated time has moved since the page's tasks last had their turn. */
+  private owesYield = false;
+  /** True if the overlay no longer shows the present state. */
+  private overlayStale = true;
+  private overlaySize = '';
   /** The kind of reference space the page asked for last: where its own coordinates live. */
   private appSpace: 'local' | 'local-floor' | null = null;
   /** False while a command runs a stretch whose frames nobody will look at. */
@@ -157,11 +175,25 @@ export class Unworn {
       pageTime: options.pageTime ?? (clock === 'manual' ? 'simulated' : 'real'),
       pictures: options.pictures ?? 'always',
     };
-    const profile =
+    const device =
       typeof options.device === 'object'
         ? options.device
         : deviceProfiles[options.device ?? 'mixed-reality'];
-    if (!profile) throw new Error(`Unworn: no device called "${String(options.device)}"`);
+    if (!device) throw new Error(`Unworn: no device called "${String(options.device)}"`);
+    const scale = options.renderScale ?? 1;
+    if (!(scale > 0 && scale <= 1))
+      throw new Error(`Unworn: renderScale must be above 0 and at most 1, but is ${String(scale)}`);
+    const profile: DeviceProfile =
+      scale === 1
+        ? device
+        : {
+            ...device,
+            eyeBuffer: {
+              ...device.eyeBuffer,
+              width: Math.max(16, Math.round(device.eyeBuffer.width * scale)),
+              height: Math.max(16, Math.round(device.eyeBuffer.height * scale)),
+            },
+          };
     this.headset = new Headset({
       profile,
       world: options.world ?? createLivingRoom(options.seed ?? 1),
@@ -207,6 +239,8 @@ export class Unworn {
   private simulatePageTime(): void {
     const clock = globalThis.performance;
     if (!clock) return;
+    const real = clock.now.bind(clock);
+    this.realNow = real;
     const own = Object.getOwnPropertyDescriptor(clock, 'now');
     Object.defineProperty(clock, 'now', {
       configurable: true,
@@ -249,7 +283,14 @@ export class Unworn {
       appSpace: () => this.appSpace,
       step: (ms, seen) => this.step(ms, seen),
     };
-    const run = this.queue.then(() => runCommand(target, name, params));
+    const run = this.queue.then(async () => {
+      try {
+        return await runCommand(target, name, params);
+      } finally {
+        // What the page does in answer to the last frames is done before the command returns.
+        if (this.owesYield) await this.yieldToPage();
+      }
+    });
     this.queue = run.catch(() => undefined);
     return run;
   }
@@ -257,6 +298,16 @@ export class Unworn {
   /** Move simulated time on by `ms` milliseconds, running the page's frames that fall in it. */
   advance(ms: number): void {
     this.headset.advance(Math.round(ms * NS_PER_MS));
+    if (this.keepPictures) this.overlayStale = true;
+  }
+
+  /** Give the page's waiting work its turn: promises, messages, timers that are due. */
+  private async yieldToPage(): Promise<void> {
+    const before = this.realNow();
+    await nextTask();
+    this.lastYield = this.realNow();
+    this.yieldCost = this.lastYield - before;
+    this.owesYield = false;
   }
 
   /** Let `ms` of simulated time pass, and the page's own waiting work run. */
@@ -268,7 +319,12 @@ export class Unworn {
       } finally {
         this.keepPictures = true;
       }
-      await nextTask();
+      this.owesYield = true;
+      // The page's tasks get their turn after every step where that costs nothing to speak
+      // of. Where it is dear (a browser that draws in software hands the page's canvas over
+      // each time, which can take longer than the frame did), it is given a third of the time.
+      if (this.yieldCost < 1 || this.realNow() - this.lastYield >= 2 * this.yieldCost)
+        await this.yieldToPage();
       return;
     }
     // Real time: wait for the display's clock to carry the simulation that far.
@@ -309,6 +365,8 @@ export class Unworn {
     const kind = options.view ?? 'wearer';
     const width = Math.round(Math.min(Math.max(options.width ?? 960, 64), 4096));
     const eyes: EyeName[] = options.eye === 'both' ? ['left', 'right'] : [options.eye ?? 'left'];
+    // The overlay shares this canvas: it draws itself again at its next turn.
+    this.overlayStale = true;
 
     let height: number;
     let draw: (rect: Rect, eye: EyeName) => void;
@@ -340,6 +398,27 @@ export class Unworn {
     return options.format === 'jpeg'
       ? canvas.toDataURL('image/jpeg', 0.85)
       : canvas.toDataURL('image/png');
+  }
+
+  /**
+   * Show the wearer's view over the page now, or take it away, whatever the
+   * `overlay` option says. A tool that runs with the overlay off uses this
+   * around a picture of the browser window, so that the picture shows what a
+   * person would see. Does nothing without a session.
+   */
+  setOverlay(shown: boolean): void {
+    if (shown) {
+      if (!this.presenting) return;
+      this.ensureView();
+      this.showOverlay();
+      this.overlayStale = false;
+      this.draw();
+      this.updateStatus();
+    } else if (this.root) {
+      this.root.remove();
+      this.root = null;
+      this.status = null;
+    }
   }
 
   /** Take Unworn off the page: end any session and put back what `install()` replaced. */
@@ -408,7 +487,13 @@ export class Unworn {
       if (elapsed > 0) this.advance(elapsed);
     }
     this.lastTick = now;
-    if (this.root) {
+    if (this.root && this.canvas) {
+      // Drawn again only when there is something new to show: with the manual clock the
+      // picture stands still between commands.
+      const size = `${this.canvas.clientWidth}x${this.canvas.clientHeight}`;
+      if (!this.overlayStale && size === this.overlaySize) return;
+      this.overlayStale = false;
+      this.overlaySize = size;
       this.draw();
       if (now - this.lastStatus > 250) {
         this.lastStatus = now;
