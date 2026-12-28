@@ -25,11 +25,17 @@ import { FullscreenPass, RenderTarget, type GL } from './gl.js';
 import { Holograms } from './holograms.js';
 import { WorldRenderer } from './world-renderer.js';
 
-export interface Viewport {
+/** A rectangle of the canvas in pixels, origin at the bottom left. */
+export interface Rect {
   x: number;
   y: number;
   width: number;
   height: number;
+}
+
+export interface Viewport extends Rect {
+  /** Draw only inside this rectangle (for a view partly scrolled out of sight). */
+  clip?: Rect;
 }
 
 interface EyeResources {
@@ -247,6 +253,24 @@ export class HeadsetView {
 
   // ----------------------------------------------------------------------- views
 
+  /**
+   * The shape (width over height) of what one eye sees through the lens. For
+   * see-through optics the eye sees the whole world, so any shape will do: 0.
+   */
+  viewAspect(eyeName: EyeName): number {
+    if (this.headset.profile.seeThrough === 'optical') return 0;
+    const f = this.eye(eyeName).geometry.lensFov;
+    return (f.left + f.right) / (f.up + f.down);
+  }
+
+  /** Free the GPU memory this view holds. */
+  dispose(): void {
+    for (const eye of this.eyes) {
+      for (const t of [...eye.eyeBuffers, ...eye.video, ...eye.panels]) t.dispose();
+      eye.direct?.dispose();
+    }
+  }
+
   /** The field of view to draw the wearer's view with, widened to fill a viewport's shape. */
   private viewFov(eye: EyeResources, aspect: number): FovTangents {
     const optical = this.headset.profile.seeThrough === 'optical';
@@ -318,8 +342,7 @@ export class HeadsetView {
       worldLayer = { texture: eye.direct.color, fov, transmittance: profile.display.transmittance };
     }
 
-    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-    gl.viewport(viewport.x, viewport.y, viewport.width, viewport.height);
+    this.toScreen(viewport);
     this.eyePass.draw({
       lens: profile.display.lens,
       extent: eye.geometry.panelExtent,
@@ -330,7 +353,9 @@ export class HeadsetView {
       sampleCount: count,
       world: worldLayer,
       encode: true,
+      blackLevel: profile.display.blackLevel,
     });
+    gl.disable(gl.SCISSOR_TEST);
   }
 
   /** Draw the raw image on one eye's panel: what the lens will then bend. */
@@ -359,9 +384,20 @@ export class HeadsetView {
     viewport: Viewport,
     mode: 'color' | 'alpha' | 'grey',
   ): void {
+    this.toScreen(viewport);
+    this.presentPass.draw(texture, mode, true);
+    this.gl.disable(this.gl.SCISSOR_TEST);
+  }
+
+  /** Aim drawing at a rectangle of the canvas. The caller switches the scissor test off again. */
+  private toScreen(viewport: Viewport): void {
     const gl = this.gl;
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
     gl.viewport(viewport.x, viewport.y, viewport.width, viewport.height);
-    this.presentPass.draw(texture, mode, true);
+    const clip = viewport.clip;
+    if (clip) {
+      gl.enable(gl.SCISSOR_TEST);
+      gl.scissor(clip.x, clip.y, clip.width, clip.height);
+    }
   }
 }

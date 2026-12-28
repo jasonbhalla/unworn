@@ -183,6 +183,20 @@ describe('world', () => {
       expect(x > o.minX && x < o.maxX && z > o.minZ && z < o.maxZ).toBe(false);
   });
 
+  it('paints shapes, not a flood, on the print', () => {
+    // A triangle wound the other way once filled everything outside itself.
+    const layer = generateTextures(1).layers[TEXTURE_NAMES.indexOf('posterShapes')];
+    const colors = new Map<number, number>();
+    for (let i = 0; i < layer.length; i += 4) {
+      const key = ((layer[i] >> 5) << 6) | ((layer[i + 1] >> 5) << 3) | (layer[i + 2] >> 5);
+      colors.set(key, (colors.get(key) ?? 0) + 1);
+    }
+    const pixels = layer.length / 4;
+    const large = [...colors.values()].filter((n) => n > pixels * 0.01);
+    expect(large.length).toBeGreaterThanOrEqual(4);
+    expect(Math.max(...colors.values())).toBeLessThan(pixels * 0.8);
+  });
+
   it('paints the same textures from the same seed', () => {
     const a = generateTextures(4),
       b = generateTextures(4),

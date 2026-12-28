@@ -30,6 +30,11 @@ export interface LensModel {
   chromaA: [number, number, number];
   /** Growth of that extra magnification with ρ² (green is 0). */
   chromaB: [number, number, number];
+  /**
+   * The lens's clear field: the tangent of the largest angle from the lens axis
+   * at which anything is seen through it. Beyond it is the lens rim. 0 for no limit.
+   */
+  aperture: number;
 }
 
 /** Channel indices. */
@@ -75,12 +80,18 @@ export function lensUndistort(lens: LensModel, c: number, t: number): number {
 /**
  * GLSL for the same functions, shared by the compositor (which applies the
  * correction) and the eye simulation (which applies the lens). Kept next to
- * the TypeScript so that the two cannot drift apart; a test compares them.
+ * the TypeScript so that the two are changed together.
  */
 export const LENS_GLSL = `
 uniform vec2 uLensK;        // k1, k2
 uniform vec3 uLensChromaA;
 uniform vec3 uLensChromaB;
+uniform float uLensAperture; // tangent of the edge of the clear field; 0 for no limit
+
+// 1 inside the lens's clear field, falling to 0 at its rim.
+float lensAperture(float t) {
+  return uLensAperture > 0.0 ? 1.0 - smoothstep(uLensAperture * 0.97, uLensAperture, t) : 1.0;
+}
 
 float lensDistort(float rho, float chromaA, float chromaB) {
   float r2 = rho * rho;

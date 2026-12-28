@@ -65,7 +65,9 @@ void main() {
     vec4 video = uHasVideo == 1 ? sampleLayer(uVideo, uVideoFov, uVideoRotation, t) : vec4(0.0);
     color[c] = app[c] + video[c] * (1.0 - app.a);
   }
-  outColor = vec4(color, 1.0);
+  // Nothing is drawn where the lens cannot show it.
+  float seen = uCorrectDistortion == 1 ? lensDistort(r, 0.0, 0.0) : r;
+  outColor = vec4(color * lensAperture(seen), 1.0);
 }`;
 
 export const MAX_EYE_SAMPLES = 8;
@@ -86,6 +88,7 @@ uniform int uSampleCount;
 uniform mat3 uSampleRotation[${MAX_EYE_SAMPLES}]; // direction now -> direction in the head frame when lit
 uniform float uSampleWeight[${MAX_EYE_SAMPLES}];
 uniform float uGamma;          // 1: encode for an sRGB screen
+uniform float uBlackLevel;     // light given off by a black pixel, as a fraction of white
 
 vec3 encode(vec3 c) {
   return mix(c * 12.92, 1.055 * pow(max(c, vec3(0.0)), vec3(1.0 / 2.4)) - 0.055, step(0.0031308, c));
@@ -99,6 +102,8 @@ void main() {
     if (d.z > -1e-4) continue;
     vec2 t = d.xy / -d.z;
     float tr = length(t);
+    float clear = lensAperture(tr);
+    if (clear <= 0.0) continue;
     for (int c = 0; c < 3; c++) {
       // Which point of the panel does the lens bring to this direction, for this colour?
       float rr = tr > 0.0 ? lensUndistort(tr, uLensChromaA[c], uLensChromaB[c]) / tr : 1.0;
@@ -108,7 +113,7 @@ void main() {
       // Soften the last pixels so that the panel edge is not a hard line.
       vec2 e = min(uv, 1.0 - uv);
       float edge = smoothstep(0.0, 0.004, min(e.x, e.y));
-      light[c] += uSampleWeight[i] * edge * texture(uPanel, uv)[c];
+      light[c] += uSampleWeight[i] * edge * clear * (uBlackLevel + (1.0 - uBlackLevel) * texture(uPanel, uv)[c]);
     }
   }
   vec3 color = light;
@@ -151,6 +156,7 @@ function setLens(p: Program, lens: LensModel, extent: PanelExtent): void {
   p.vec2('uLensK', lens.k1, lens.k2)
     .vec3('uLensChromaA', lens.chromaA)
     .vec3('uLensChromaB', lens.chromaB)
+    .float('uLensAperture', lens.aperture)
     .vec4('uExtent', extent.left, extent.right, extent.up, extent.down);
 }
 
@@ -227,6 +233,8 @@ export interface EyeInput {
   world: { texture: WebGLTexture; fov: FovTangents; transmittance: number } | null;
   /** Encode for an sRGB screen (when drawing to the canvas). */
   encode: boolean;
+  /** Light given off by a black pixel, as a fraction of white. */
+  blackLevel: number;
 }
 
 export class EyePass {
@@ -257,6 +265,7 @@ export class EyePass {
       .floats('uSampleWeight[0]', weights)
       .vec4('uViewFov', ...fov4(input.viewFov))
       .float('uGamma', input.encode ? 1 : 0)
+      .float('uBlackLevel', input.blackLevel)
       .texture('uPanel', 0, gl.TEXTURE_2D, input.panel);
     if (input.world) {
       p.int('uOptical', 1)

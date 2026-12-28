@@ -274,14 +274,24 @@ export class FullscreenPass {
 }
 
 /** Create a WebGL2 context suited to the simulator, or throw with a clear message. */
-export function createContext(canvas: HTMLCanvasElement | OffscreenCanvas): GL {
+export interface ContextOptions {
+  /** Let the page show through where nothing is drawn (the canvas is cleared to transparent). */
+  transparent?: boolean;
+  /** Keep the picture after it is shown, so that the canvas can be read back at any time. */
+  preserve?: boolean;
+}
+
+export function createContext(
+  canvas: HTMLCanvasElement | OffscreenCanvas,
+  options: ContextOptions = {},
+): GL {
   const gl = canvas.getContext('webgl2', {
     antialias: false,
-    alpha: false,
+    alpha: options.transparent ?? false,
     depth: false,
     stencil: false,
-    premultipliedAlpha: false,
-    preserveDrawingBuffer: true,
+    premultipliedAlpha: true,
+    preserveDrawingBuffer: options.preserve ?? false,
     powerPreference: 'high-performance',
   }) as GL | null;
   if (!gl) throw new Error('Unworn needs WebGL2, which this browser did not provide.');

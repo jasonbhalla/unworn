@@ -29,10 +29,16 @@ npm install
 npm run dev      # then open http://localhost:4200
 ```
 
-Drag to look around and use W A S D to walk. The page is a bare first version: the wearer's view
-through the lens, the camera video, the app's frame and the image on the panel, with a few numbers.
-Controls for the stages come next; until then the headset is on `window.headset` in the browser
-console, for example `headset.switches.videoReprojection = false`.
+![The explorer: the wearer's view through the lens, switches for each stage of the headset, and live measurements](docs/images/explorer.jpg)
+
+The wearer looks around the room, shakes their head and walks round the table on their own; drag
+the view to look around yourself, and use W A S D to walk. Switch a stage off on the left and watch
+the picture, and the numbers on the right, come apart. The buttons under the view shake or nod the
+head and slow time down to a twentieth, and the menu at the top changes the device: a mixed-reality
+headset, a virtual-reality headset or see-through glasses.
+
+For scripts, the headset is on `window.headset` in the page, for example
+`headset.switches.videoReprojection = false` and `headset.registration`.
 
 What each stage is for, measured. The wearer shakes their head at up to 190 degrees a second. The
 first number is how far a virtual object lands from the real point it is pinned to; the second is
@@ -59,8 +65,9 @@ the measurement is made.
       prediction, reprojection, lens distortion and chromatic aberration correction, low
       persistence, device profiles (mixed-reality headset, virtual-reality headset, see-through
       glasses), registration and latency measurement.
-- [ ] **Explorer.** Switches for every stage, live measurements, scripted head motion, slow motion,
-      a view of the wearer from outside.
+- [ ] **Explorer.** Done: switches for every stage, live measurements, scripted head motion, slow
+      motion, three devices. To come: a view of the wearer from outside, a timeline of each frame's
+      journey, both eyes side by side.
 - [ ] **Sensors.** A simulated inertial unit and tracking cameras with realistic noise and timing.
 - [ ] **Head tracking.** Visual-inertial odometry from the simulated cameras and inertial unit,
       replacing the stand-in. In progress.

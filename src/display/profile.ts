@@ -56,6 +56,12 @@ export interface DeviceProfile {
     persistenceMs: number;
     /** For `optical`: fraction of the world's light that reaches the eye. */
     transmittance: number;
+    /**
+     * Light the display gives off where it shows black, as a fraction of white.
+     * It matters for `optical` devices, whose display adds to the world and
+     * cannot darken it: the display's field shows as a faint glow.
+     */
+    blackLevel: number;
   };
 
   /** The image each app frame is rendered into, per eye. */
@@ -85,12 +91,12 @@ export interface DeviceProfile {
 export function lensFov(profile: DeviceProfile, eye: 'left' | 'right'): FovTangents {
   const { lens, extent } = profile.display;
   const e = eye === 'left' ? extent : mirror(extent);
-  return {
-    left: lensDistort(lens, GREEN, e.left),
-    right: lensDistort(lens, GREEN, e.right),
-    up: lensDistort(lens, GREEN, e.up),
-    down: lensDistort(lens, GREEN, e.down),
+  // The panel's edge as seen through the lens, or the lens rim if that comes first.
+  const edge = (rho: number) => {
+    const t = lensDistort(lens, GREEN, rho);
+    return lens.aperture > 0 ? Math.min(t, lens.aperture) : t;
   };
+  return { left: edge(e.left), right: edge(e.right), up: edge(e.up), down: edge(e.down) };
 }
 
 /** The field of view an app renders for one eye: the lens field of view plus the margin. */
@@ -110,7 +116,7 @@ function mirror(e: PanelExtent): PanelExtent {
 
 /**
  * A mixed-reality headset with video passthrough: fast-switching LCD panels
- * behind simple lenses, about 98° across per eye, 90 Hz.
+ * behind simple lenses, about 96° across per eye, 90 Hz.
  */
 export const mixedRealityHeadset: DeviceProfile = {
   name: 'Mixed-reality headset',
@@ -125,12 +131,14 @@ export const mixedRealityHeadset: DeviceProfile = {
       k2: 0.24,
       chromaA: [-0.006, 0, 0.01],
       chromaB: [-0.012, 0, 0.018],
+      aperture: 1.24,
     },
     // The left eye's panel reaches further toward the temple (left) than toward the nose.
     extent: { left: 0.95, right: 0.8, up: 0.9, down: 0.95 },
     scanoutLatencyMs: 1.0,
     persistenceMs: 1.2,
     transmittance: 0,
+    blackLevel: 0,
   },
   eyeBuffer: { width: 1280, height: 1280, margin: 0.06 },
   compositor: { leadMs: 3.0 },
@@ -156,11 +164,12 @@ export const seeThroughGlasses: DeviceProfile = {
     refreshHz: 60,
     width: 1280,
     height: 960,
-    lens: { k1: 0, k2: 0, chromaA: [0, 0, 0], chromaB: [0, 0, 0] },
+    lens: { k1: 0, k2: 0, chromaA: [0, 0, 0], chromaB: [0, 0, 0], aperture: 0 },
     extent: { left: 0.42, right: 0.42, up: 0.31, down: 0.31 },
     scanoutLatencyMs: 1.0,
     persistenceMs: 3.0,
     transmittance: 0.8,
+    blackLevel: 0.012,
   },
   eyeBuffer: { width: 1280, height: 960, margin: 0.12 },
   compositor: { leadMs: 3.0 },

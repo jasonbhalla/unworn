@@ -564,8 +564,14 @@ export class Wearer {
         const dx = a.x - this.x;
         const dz = a.z - this.z;
         const dist = Math.hypot(dx, dz);
-        // Give up on a target that cannot be reached (blocked by furniture).
-        if (dist < 0.04 || run.elapsed > 4 + dist * 4 + 20) {
+        // Give up on a target that cannot be reached (blocked by furniture):
+        // no progress towards it for a second and a half.
+        if (run.from.length < 3) run.from.push(dist, 0);
+        if (dist < run.from[1] - 0.03) {
+          run.from[1] = dist;
+          run.from[2] = run.elapsed;
+        }
+        if (dist < 0.04 || run.elapsed - run.from[2] > 1.5) {
           this.moveRunning = null;
           return [0, 0];
         }

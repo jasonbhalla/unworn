@@ -167,7 +167,8 @@ class Painter {
     };
     const sign = side(a, b, c[0], c[1]) > 0 ? 1 : -1;
     return this.layer(color, (u, v) => {
-      const d = Math.min(side(a, b, u, v), side(b, c, u, v), side(c, a, u, v)) * sign;
+      // Inside, the point is on the same side of every edge as the opposite corner.
+      const d = Math.min(side(a, b, u, v) * sign, side(b, c, u, v) * sign, side(c, a, u, v) * sign);
       return d / edge + 0.5;
     });
   }
@@ -517,7 +518,7 @@ export function generateTextures(seed = 1): TextureSet {
     plaster: () => plaster(s('plaster'), '#e8e2d6'),
     ceiling: () => plaster(s('ceiling'), '#ece9e3'),
     rug: () => rug(s('rug')),
-    fabric: () => fabric(s('fabric'), '#c9a227'),
+    fabric: () => fabric(s('fabric'), '#b8873a'),
     walnut: () => wood(s('walnut'), '#6b4a34'),
     oak: () => wood(s('oak'), '#c79f6f'),
     books: () => books(s('books')),
