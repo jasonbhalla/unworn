@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { quat, v3 } from '../math/index.js';
 import { NS_PER_MS, NS_PER_S, Scheduler, periodNs } from './clock.js';
-import { Wearer } from './wearer.js';
+import { NECK_TO_EYES_FORWARD, NECK_TO_EYES_UP, Wearer } from './wearer.js';
 import { createLivingRoom } from './room.js';
 import { MeshBuilder, VERTEX_STRIDE } from './world.js';
 import { createAvatar } from './avatar.js';
@@ -111,10 +111,11 @@ describe('Wearer', () => {
     expect(v3.dot(forward, toTarget)).toBeGreaterThan(0.9995);
   });
 
-  it('cannot walk through furniture or walls', () => {
+  it('cannot walk through furniture or walls, and stops short of them without a jolt', () => {
     const room = createLivingRoom();
     const w = new Wearer({ position: [0, 1.5], bounds: room.bounds, obstacles: room.obstacles });
-    w.setWalk(1, 0); // straight at the table, then the far wall
+    w.setWalk(1, 0); // straight at the table, then along it and at the far wall
+    let hardest = 0;
     for (let i = 1; i <= 8000; i++) {
       w.advanceTo(i * NS_PER_MS);
       const s = w.stance;
@@ -123,7 +124,73 @@ describe('Wearer', () => {
         expect(inside).toBe(false);
       }
       expect(s.z).toBeGreaterThan(room.bounds.minZ);
+      hardest = Math.max(hardest, v3.length(w.kinematics.acceleration));
     }
+    // It did set off and come to rest, and nothing along the way was harder than half of g.
+    expect(hardest).toBeGreaterThan(1);
+    expect(hardest).toBeLessThan(5);
+    expect(v3.length(w.kinematics.velocity)).toBeLessThan(0.05);
+  });
+
+  it('turns the head about the top of the neck, which carries the eyes with it', () => {
+    const w = new Wearer({ restlessness: 0 });
+    const start = v3.clone(w.kinematics.worldFromHead.p);
+    w.enqueue({ type: 'lookBy', yaw: Math.PI / 2, pitch: 0, seconds: 1 });
+    w.advanceTo(2 * NS_PER_S);
+    // A quarter turn to the left: the eyes, in front of the pivot, swing round to its left.
+    const turned = v3.clone(w.kinematics.worldFromHead.p);
+    expect(turned[0] - start[0]).toBeCloseTo(-NECK_TO_EYES_FORWARD, 4);
+    expect(turned[2] - start[2]).toBeCloseTo(NECK_TO_EYES_FORWARD, 4);
+    expect(turned[1]).toBeCloseTo(start[1], 6);
+    // Looking down by 30 degrees lowers the eyes and carries them forward (now toward −X).
+    w.enqueue({ type: 'lookBy', yaw: 0, pitch: -Math.PI / 6, seconds: 1 });
+    w.advanceTo(4 * NS_PER_S);
+    const down = w.kinematics.worldFromHead.p;
+    const c = Math.cos(Math.PI / 6),
+      s = Math.sin(Math.PI / 6);
+    expect(down[1] - turned[1]).toBeCloseTo(
+      NECK_TO_EYES_UP * (c - 1) - NECK_TO_EYES_FORWARD * s,
+      4,
+    );
+    expect(down[0] - turned[0]).toBeCloseTo(
+      -(NECK_TO_EYES_UP * s + NECK_TO_EYES_FORWARD * (c - 1)),
+      4,
+    );
+  });
+
+  it('moves no harder than a person can, even when flicked about', () => {
+    const w = new Wearer({ seed: 5 });
+    let linear = 0,
+      angular = 0;
+    let last = v3.clone(w.kinematics.angularVelocity);
+    const run = (ms: number) => {
+      const end = w.tNs + ms * NS_PER_MS;
+      while (w.tNs < end) {
+        w.advanceTo(w.tNs + NS_PER_MS);
+        const k = w.kinematics;
+        linear = Math.max(linear, v3.length(k.acceleration));
+        angular = Math.max(angular, v3.distance(k.angularVelocity, last) / 1e-3);
+        last = v3.clone(k.angularVelocity);
+      }
+    };
+    // What a mouse does: the gaze is told to be somewhere else at once, again and again.
+    for (const [yaw, pitch] of [
+      [0.8, 0.2],
+      [-1.5, -0.4],
+      [2.5, 0.6],
+    ]) {
+      w.lookBy(yaw, pitch);
+      run(400);
+    }
+    w.setWalk(1, 1);
+    run(300);
+    w.setWalk(-1, 0);
+    run(300);
+    w.setWalk(0, 0);
+    run(500);
+    expect(angular).toBeGreaterThan(50);
+    expect(angular).toBeLessThan(160); // rad/s²: two axes at their ceiling of 100, and the sway
+    expect(linear).toBeLessThan(20); // m/s²: two g
   });
 
   it('interpolates past poses and is reproducible', () => {

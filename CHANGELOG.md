@@ -5,6 +5,15 @@ versions will follow [Semantic Versioning](https://semver.org/) once there is a 
 
 ## Unreleased
 
+### Changed
+
+- The simulated wearer's head now turns about the top of the neck, so turning it carries the eyes
+  and the headset sideways as on a person, and its motion has no jolts: it slows to a stop short of
+  walls and furniture, and the gaze has a ceiling on angular acceleration. Measured registration
+  with passthrough changes accordingly (the cameras' travel is not corrected without depth); the
+  README and `docs/display-pipeline.md` have the new figures.
+- The stand-in head tracker predicts with constant acceleration.
+
 ### Added
 
 - The display pipeline: a simulated wearer and room, passthrough video, app frames, pose prediction,

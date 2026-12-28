@@ -91,6 +91,14 @@ exposure. The cameras are modelled at the eye positions; real devices mount them
 in front and must also correct for that offset, which needs depth as well and is also not
 implemented yet.
 
+The missing correction for position is what limits passthrough here. The simulated wearer's head
+turns about the top of the neck, 8 cm behind the eyes and 7.5 cm below them, so a head shake at 190
+degrees a second carries the cameras sideways at up to 0.27 m/s. The video is 20 to 30 ms old when
+it is shown, by which time the cameras have travelled several millimetres, and the room appears
+where it was seen from, not where the eyes now are: about 5 arcminutes off for a point 2 m away.
+Virtual content is not affected in the same way, because the app draws for the predicted pose,
+position included; on a device without cameras the same shake leaves 0.6 arcminutes.
+
 ## What the eye sees
 
 The wearer's view is drawn the way an eye would see it, not by copying the panel to the screen. An

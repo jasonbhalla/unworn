@@ -25,10 +25,24 @@ function shake(
 
 describe('display pipeline', () => {
   it('keeps virtual content in place during a fast head shake', () => {
+    const { registration, timing } = shake({}, virtualRealityHeadset);
+    expect(registration.meanArcmin).toBeLessThan(1);
+    expect(registration.peakArcmin).toBeLessThan(2);
+    expect(timing.appFps).toBeGreaterThanOrEqual(89);
+    expect(timing.repeatedFraction).toBe(0);
+  });
+
+  it('with cameras, is left with the parallax of the cameras’ own travel', () => {
+    // The head turns about the neck, so a shake carries the cameras sideways at up to
+    // 0.27 m/s, and the video is a few hundredths of a second old when it is shown.
+    // Reprojection by rotation alone cannot undo that: for a point 2 m away, a few
+    // arcminutes are left, and the virtual object is off by the same amount against it.
     const { registration, timing } = shake();
-    expect(registration.meanArcmin).toBeLessThan(2);
-    expect(registration.peakArcmin).toBeLessThan(3);
-    expect(registration.worldLagArcmin).toBeLessThan(2);
+    expect(registration.worldLagArcmin).toBeGreaterThan(3);
+    expect(registration.worldLagArcmin).toBeLessThan(7);
+    expect(registration.meanArcmin).toBeGreaterThan(3);
+    expect(registration.meanArcmin).toBeLessThan(7);
+    expect(registration.peakArcmin).toBeLessThan(12);
     expect(timing.appFps).toBeGreaterThanOrEqual(89);
     expect(timing.repeatedFraction).toBe(0);
   });
@@ -45,7 +59,7 @@ describe('display pipeline', () => {
     const person = new Headset({ profile: mixedRealityHeadset, world });
     person.advance(NS_PER_S);
     expect(person.registration.peakArcmin).toBeGreaterThan(1e-6);
-    expect(person.registration.peakArcmin).toBeLessThan(0.5);
+    expect(person.registration.peakArcmin).toBeLessThan(0.8);
   });
 
   it('shows the room late without passthrough reprojection', () => {
@@ -58,14 +72,14 @@ describe('display pipeline', () => {
   it('shows the room late without prediction', () => {
     const on = shake().registration.worldLagArcmin;
     const off = shake({ switches: { prediction: false } }).registration.worldLagArcmin;
-    expect(off).toBeGreaterThan(10 * on);
+    expect(off).toBeGreaterThan(5 * on);
   });
 
   it('hides a slow app with reprojection, and shows it without', () => {
     const slow = shake({ appRenderMs: 30 });
     expect(slow.timing.appFps).toBeLessThan(35);
     expect(slow.timing.repeatedFraction).toBeGreaterThan(0.6);
-    expect(slow.registration.meanArcmin).toBeLessThan(2);
+    expect(slow.registration.meanArcmin).toBeLessThan(5);
     const bare = shake({ appRenderMs: 30, switches: { reprojection: false } });
     expect(bare.registration.meanArcmin).toBeGreaterThan(30);
   });
@@ -106,7 +120,7 @@ describe('display pipeline', () => {
       const a = shake({}, profile),
         b = shake({}, profile);
       expect(a.registration).toEqual(b.registration);
-      expect(a.registration.meanArcmin).toBeLessThan(3);
+      expect(a.registration.meanArcmin).toBeLessThan(profile.seeThrough === 'passthrough' ? 7 : 2);
       expect(Boolean(a.headset.frontPanel!.video)).toBe(profile.seeThrough === 'passthrough');
     }
   });

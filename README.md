@@ -50,11 +50,16 @@ in arcminutes (60 to a degree; the full moon is about 30 across).
 
 | Configuration                              | Virtual object off its mark | Room off from reality |
 | ------------------------------------------ | --------------------------: | --------------------: |
-| Every stage on                             |                        0.8′ |                  1.1′ |
-| No pose prediction                         |                        0.3′ |                   26′ |
-| No reprojection of the camera video        |                        122′ |                  122′ |
-| App at 30 frames a second                  |                        0.7′ |                  1.3′ |
-| App at 30 frames a second, no reprojection |                         75′ |                  1.4′ |
+| Every stage on                             |                        5.3′ |                  5.3′ |
+| No pose prediction                         |                        2.4′ |                   31′ |
+| No reprojection of the camera video        |                        127′ |                  127′ |
+| App at 30 frames a second                  |                        3.0′ |                  5.3′ |
+| App at 30 frames a second, no reprojection |                         74′ |                  5.3′ |
+
+The 5′ left with every stage on (3 mm at the object's distance of 2 m) are one effect. A head turns
+about the top of the neck, not about the eyes, so a shake carries the cameras sideways; the video is
+corrected for the head's rotation, and not yet for its change of position, which needs depth. On
+the virtual-reality headset, which has no cameras to wait for, the same shake leaves 0.6′.
 
 These numbers isolate the display path: they are measured with perfect head tracking (the stand-in),
 and a real tracker adds its own error. They come from the test suite
@@ -89,6 +94,8 @@ reproduces each number.
       prediction, reprojection, lens distortion and chromatic aberration correction, low
       persistence, device profiles (mixed-reality headset, virtual-reality headset, see-through
       glasses), registration and latency measurement.
+- [ ] **Depth-based reprojection.** Correct the camera video for the head's change of position
+      and for cameras that are not at the eyes.
 - [ ] **Explorer.** Done: switches for every stage, live measurements, scripted head motion, slow
       motion, three devices, the room seen from outside with the wearer and their hands in it. To
       come: a timeline of each frame's journey, both eyes side by side.

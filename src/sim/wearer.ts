@@ -3,9 +3,12 @@
  *
  * Everything the headset has to cope with starts here. The wearer stands,
  * walks and looks around a room, with the small motions a real head always
- * has: postural sway, the bob of each step, a slight tremor. The model is
- * kinematic and smooth, so the true velocity, acceleration and angular velocity
- * that the simulated IMU measures are well defined.
+ * has: postural sway, the bob of each step, a slight tremor. The head turns
+ * about the top of the neck, not about the eyes, so turning it also carries
+ * the eyes (and the headset) sideways, as on a person. The model is kinematic
+ * and smooth, with accelerations a person can make: the true velocity,
+ * acceleration and angular velocity are what the simulated inertial sensor
+ * measures, so a jump in any of them would be a blow to the headset.
  *
  * It is driven either live (walk and look commands from a keyboard and mouse)
  * or by a script of actions (walk to a point, fixate on a point, shake the
@@ -20,6 +23,21 @@ import { NS_PER_MS, NS_PER_S } from './clock.js';
 const STEP_NS = NS_PER_MS;
 const STEP_S = STEP_NS / NS_PER_S;
 const HISTORY = 512; // one sample per step: about half a second
+
+/**
+ * Where the eyes are from the pivot the head turns about (the joint at the top
+ * of the neck), in the head's frame: up and forward, metres. Typical values of
+ * the neck models used for headsets that track rotation only.
+ */
+export const NECK_TO_EYES_UP = 0.075;
+export const NECK_TO_EYES_FORWARD = 0.08;
+
+/** The most the gaze can accelerate, rad/s² (about 5700°/s²: a hard shake of the head). */
+const MAX_GAZE_ACCELERATION = 100;
+/** Walking toward a wall or furniture, the speed of approach is this much per metre of free space, 1/s. */
+const APPROACH_RATE = 2;
+/** ... and falls to zero this far from touching, m. */
+const CLEARANCE = 0.04;
 
 /** The true state of the head at one instant. */
 export interface HeadKinematics {
@@ -105,6 +123,8 @@ interface Running<T> {
   from: number[];
 }
 
+const NECK_TO_EYES: readonly [number, number, number] = [0, NECK_TO_EYES_UP, -NECK_TO_EYES_FORWARD];
+
 /** Minimum-jerk profile on [0, 1]: smooth to the second derivative at both ends. */
 function minimumJerk(t: number): number {
   const x = clamp(t, 0, 1);
@@ -176,6 +196,8 @@ export class Wearer {
   private gait = 0;
   private walkDirX = 0;
   private walkDirZ = -1;
+  private readonly scratch = v3.vec3();
+  private readonly scratchQ = quat.identity();
 
   // Involuntary motion.
   private readonly swayPos: Sine[][];
@@ -421,9 +443,10 @@ export class Wearer {
     // Sideways is perpendicular to the direction of travel, in the floor plane.
     const sideX = -this.walkDirZ;
     const sideZ = this.walkDirX;
-    out.p[0] = this.x + r * evalSines(this.swayPos[0], t) + bobSide * sideX;
-    out.p[1] = this.height + r * evalSines(this.swayPos[1], t) + bobUp;
-    out.p[2] = this.z + r * evalSines(this.swayPos[2], t) + bobSide * sideZ;
+    // The pivot at the top of the neck is carried by the body; the eyes are carried round it.
+    const pivotX = this.x + r * evalSines(this.swayPos[0], t) + bobSide * sideX;
+    const pivotY = this.height - NECK_TO_EYES_UP + r * evalSines(this.swayPos[1], t) + bobUp;
+    const pivotZ = this.z + r * evalSines(this.swayPos[2], t) + bobSide * sideZ;
     const deg = Math.PI / 180;
     const yaw = this.yaw + r * evalSines(this.swayRot[0], t);
     const pitch =
@@ -432,6 +455,42 @@ export class Wearer {
       0.4 * deg * g * Math.sin(2 * this.stridePhase + 0.5);
     const roll = r * evalSines(this.swayRot[2], t) + 0.5 * deg * g * Math.sin(this.stridePhase);
     quat.fromYawPitchRoll(yaw, pitch, roll, out.q);
+    const eyes = quat.rotate(out.q, NECK_TO_EYES, this.scratch);
+    out.p[0] = pivotX + eyes[0];
+    out.p[1] = pivotY + eyes[1];
+    out.p[2] = pivotZ + eyes[2];
+  }
+
+  /**
+   * Slow the wanted velocity as the body nears a wall or furniture, so that it
+   * comes to rest just short of touching instead of being stopped dead.
+   */
+  private steerClear(desired: [number, number]): void {
+    const r = this.config.bodyRadius;
+    // (nx, nz) points away from the thing in the way; `gap` is the free distance to it.
+    const limit = (nx: number, nz: number, gap: number) => {
+      const inward = -(desired[0] * nx + desired[1] * nz);
+      if (inward <= 0) return;
+      const allowed = APPROACH_RATE * Math.max(0, gap - CLEARANCE);
+      if (inward > allowed) {
+        desired[0] += (inward - allowed) * nx;
+        desired[1] += (inward - allowed) * nz;
+      }
+    };
+    const b = this.config.bounds;
+    if (b) {
+      limit(1, 0, this.x - (b.minX + r));
+      limit(-1, 0, b.maxX - r - this.x);
+      limit(0, 1, this.z - (b.minZ + r));
+      limit(0, -1, b.maxZ - r - this.z);
+    }
+    for (const o of this.config.obstacles ?? []) {
+      const dx = this.x - clamp(this.x, o.minX, o.maxX);
+      const dz = this.z - clamp(this.z, o.minZ, o.maxZ);
+      const d = Math.hypot(dx, dz);
+      if (d < 1e-9 || d - r > 1) continue;
+      limit(dx / d, dz / d, d - r);
+    }
   }
 
   private integrate(dt: number): void {
@@ -441,6 +500,7 @@ export class Wearer {
     this.restless += this.restlessRate * dt;
     this.runGaze(dt);
     const desired = this.runMove(dt);
+    this.steerClear(desired);
 
     // Locomotion: velocity follows the desired velocity through a second-order
     // lag, so acceleration is continuous.
@@ -458,23 +518,30 @@ export class Wearer {
 
     const speed = Math.hypot(this.vx, this.vz);
     if (speed > 0.05) {
-      this.walkDirX = this.vx / speed;
-      this.walkDirZ = this.vz / speed;
+      // The side-to-side sway of the gait turns with the direction of travel, not all at once.
+      this.walkDirX += ((this.vx / speed - this.walkDirX) * dt) / 0.2;
+      this.walkDirZ += ((this.vz / speed - this.walkDirZ) * dt) / 0.2;
     }
     const gaitTarget = clamp(speed / 0.8, 0, 1);
     this.gait += ((gaitTarget - this.gait) * dt) / 0.3;
-    this.stridePhase += 2 * Math.PI * (0.8 + 0.25 * speed) * dt * (speed > 0.02 ? 1 : 0);
+    // Steps begin and end gradually as the body starts and stops.
+    const stepping = clamp(speed / 0.08, 0, 1);
+    this.stridePhase +=
+      2 * Math.PI * (0.8 + 0.25 * speed) * dt * stepping * stepping * (3 - 2 * stepping);
 
     // Eye height: critically damped spring.
     const wh = 9;
     this.heightVel += (wh * wh * (this.heightTarget - this.height) - 2 * wh * this.heightVel) * dt;
     this.height += this.heightVel * dt;
 
-    // Gaze: critically damped springs, with a ceiling on angular speed.
+    // Gaze: critically damped springs, with ceilings on angular acceleration and speed.
     const wn = 16;
     const maxRate = 8; // rad/s, about 460°/s
-    this.yawVel += (wn * wn * (this.yawTarget - this.yaw) - 2 * wn * this.yawVel) * dt;
-    this.pitchVel += (wn * wn * (this.pitchTarget - this.pitch) - 2 * wn * this.pitchVel) * dt;
+    const top = MAX_GAZE_ACCELERATION;
+    this.yawVel +=
+      clamp(wn * wn * (this.yawTarget - this.yaw) - 2 * wn * this.yawVel, -top, top) * dt;
+    this.pitchVel +=
+      clamp(wn * wn * (this.pitchTarget - this.pitch) - 2 * wn * this.pitchVel, -top, top) * dt;
     this.yawVel = clamp(this.yawVel, -maxRate, maxRate);
     this.pitchVel = clamp(this.pitchVel, -maxRate, maxRate);
     this.yaw += this.yawVel * dt;
@@ -511,9 +578,15 @@ export class Wearer {
         break;
       }
       case 'fixate': {
-        const dx = a.point[0] - this.x;
-        const dy = a.point[1] - this.height;
-        const dz = a.point[2] - this.z;
+        // Aim from where the eyes are now, which is in front of the neck.
+        const eyes = quat.rotate(
+          quat.fromYawPitchRoll(this.yaw, this.pitch, 0, this.scratchQ),
+          NECK_TO_EYES,
+          this.scratch,
+        );
+        const dx = a.point[0] - (this.x + eyes[0]);
+        const dy = a.point[1] - (this.height - NECK_TO_EYES_UP + eyes[1]);
+        const dz = a.point[2] - (this.z + eyes[2]);
         const yaw = Math.atan2(-dx, -dz);
         const pitch = Math.atan2(dy, Math.hypot(dx, dz));
         // Ease in over the first 0.6 s so that the eyes do not snap to the point.

@@ -46,9 +46,11 @@ export class GroundTruthTracker implements HeadTracker {
     const k = this.wearer.kinematics;
     if (tNs <= k.tNs) return this.wearer.poseAt(tNs, out);
     if (!extrapolate) return pose.copy(k.worldFromHead, out);
-    // Constant velocity and constant angular velocity from the present.
+    // Constant acceleration and constant angular velocity from the present. The acceleration
+    // matters: the head turns about the neck, so the eyes travel on an arc.
     const dt = (tNs - k.tNs) / NS_PER_S;
     v3.addScaled(k.worldFromHead.p, k.velocity, dt, out.p);
+    v3.addScaled(out.p, k.acceleration, 0.5 * dt * dt, out.p);
     const delta = quat.fromRotVec(v3.scale(k.angularVelocity, dt, this.scratch));
     quat.mul(k.worldFromHead.q, delta, out.q);
     quat.normalize(out.q, out.q);
