@@ -77,7 +77,9 @@ src/control/    the commands that drive the wearer and the headset (look, walk, 
 cli/            the `unworn` command and MCP server: starts Chrome, puts Unworn into a page
 src/gl/         WebGL2 drawing
 site/           the explorer page, and example apps in site/examples/
-docs/           conventions.md (read first), and one document per stage
+compat/         pages written with A-Frame, Babylon.js and PlayCanvas, and tests that run them
+docs/           conventions.md (read first), architecture.md (how the parts fit and where a change
+                goes), and one document per stage
 ```
 
 ## Rules that matter here

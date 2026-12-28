@@ -57,11 +57,14 @@ src/control/    the commands that drive the wearer and the headset (look, walk, 
 cli/            the `unworn` command and MCP server: starts Chrome and puts Unworn into a page
 src/gl/         WebGL2 drawing: the room, the compositor's passes, the wearer's view
 site/           the explorer (the page you open) and example apps (site/examples/)
+compat/         pages written with other WebXR libraries, and tests that run them on the headset
 docs/           how each stage works, and the conventions everything shares
 ```
 
-Folders appear as their stage is built. [docs/conventions.md](docs/conventions.md) defines the
-coordinate frames, units, naming and time base; please read it before touching geometry.
+Folders appear as their stage is built. [docs/architecture.md](docs/architecture.md) explains how
+the parts fit together and where each kind of change goes. [docs/conventions.md](docs/conventions.md)
+defines the coordinate frames, units, naming and time base; please read it before touching
+geometry.
 
 ## Ground rules for code
 

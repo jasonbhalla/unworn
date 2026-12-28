@@ -31,6 +31,7 @@ Things to know: simulated time moves only while a command runs (`wait --ms 500` 
 - [Display pipeline](https://github.com/jasonbhalla/unworn/blob/main/docs/display-pipeline.md): prediction, reprojection, depth correction, lens correction, and how registration is measured
 - [Visual-inertial odometry](https://github.com/jasonbhalla/unworn/blob/main/docs/visual-inertial-odometry.md): the head tracker's filter
 - [Feature tracking](https://github.com/jasonbhalla/unworn/blob/main/docs/feature-tracking.md): finding and following points in camera images
+- [Architecture](https://github.com/jasonbhalla/unworn/blob/main/docs/architecture.md): how the simulator, the headset, the WebXR layer and the tool fit together, and where each kind of change goes
 - [Conventions](https://github.com/jasonbhalla/unworn/blob/main/docs/conventions.md): coordinate frames, units, naming, time
 
 ## Working on Unworn

@@ -364,8 +364,10 @@ a run repeats exactly. It takes a WebXR page by its address, whatever the page w
 
 Contributions are welcome now, while the project is young and a contributor can shape it most:
 code, tests, measurements from real devices, corrections to the algorithms, ideas and questions.
-You do not need a headset. Start with [CONTRIBUTING.md](CONTRIBUTING.md); the shared conventions
-(frames, units, naming) are in [docs/conventions.md](docs/conventions.md).
+You do not need a headset. Start with [CONTRIBUTING.md](CONTRIBUTING.md);
+[docs/architecture.md](docs/architecture.md) is a map of the code and says where each kind of change
+goes, and the shared conventions (frames, units, naming) are in
+[docs/conventions.md](docs/conventions.md).
 
 ```bash
 git clone https://github.com/jasonbhalla/unworn.git
