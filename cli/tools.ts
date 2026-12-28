@@ -15,6 +15,7 @@ import { commands } from '../src/control/commands.js';
 import { s, validate, type ObjectSchema, type Schema } from '../src/control/schema.js';
 import {
   DEVICES,
+  type AnimationRequest,
   type LogEntry,
   type OpenOptions,
   type Picture,
@@ -38,7 +39,10 @@ export interface PageLike {
   startRecording(
     request?: RecordingRequest,
   ): Promise<{ width: number; height: number; fps: number; codec: string }>;
-  stopRecording(options?: { stripFrames?: number }): Promise<RecordedRun>;
+  stopRecording(options?: {
+    stripFrames?: number;
+    animation?: boolean | AnimationRequest;
+  }): Promise<RecordedRun>;
   evaluate(expression: string): Promise<unknown>;
   logs(options?: { limit?: number; errorsOnly?: boolean }): LogEntry[];
   newErrors(): string[];
@@ -229,17 +233,26 @@ const browserTools: ToolSpec[] = [
     name: 'record_stop',
     title: 'Stop recording',
     description:
-      'End the recording. Returns a film strip: one picture of frames spread evenly over the run, each marked with its time, which shows the whole run at a glance. With "out", the video is saved there as a WebM file and the film strip beside it as a PNG.',
+      'End the recording. Returns a film strip: one picture of frames spread evenly over the run, each marked with its time, which shows the whole run at a glance. With "out", the run is saved there: as a video if the path ends in .webm, or as an animated picture if it ends in .webp, which a README, an issue or a pull request shows moving where it shows a video file only as a link. The film strip is saved beside it as a PNG.',
     inputSchema: withPage(
       s.object({
         out: s.string(
-          'Where to save the video: the path of a .webm file. The film strip is saved beside it, with .png in place of .webm.',
+          'Where to save the run: the path of a .webm file for a video, or of a .webp file for an animated picture. The film strip is saved beside it, with .png in place of the ending.',
         ),
         stripFrames: s.integer('How many frames the film strip shows.', {
           minimum: 1,
           maximum: 24,
           default: 8,
         }),
+        animationFps: s.integer('For a .webp: frames for each second.', {
+          minimum: 1,
+          maximum: 30,
+          default: 15,
+        }),
+        animationWidth: s.integer(
+          "For a .webp: its width in pixels, no more than the recording's. Default: the recording's.",
+          { minimum: 64, maximum: 1920 },
+        ),
       }),
     ),
     readOnly: false,
@@ -301,7 +314,7 @@ export const GUIDE = [
   'To aim a controller at something the wearer sees, give "point" or "click" a pixel of the "screenshot" of their view: no coordinates are needed.',
   'Lengths are metres and angles are degrees. Points are given in the WebXR reference space the page draws in (usually "local-floor": the origin on the floor where the wearer stood when the session began, −Z the way they faced, +Y up, +X to the right) unless "space" says otherwise. These are the coordinates in which the page is given the head and the controllers; an app that moves its camera rig within its scene has other coordinates there.',
   'On a device that sees the room, "room" lists the surfaces of the simulated room, and "status" and the tools that move the head say what of it is in the middle of the wearer\'s view ("gaze"): hold what an AR app places against them.',
-  'To see a motion and not only where it ended, record it: "record_start", the tools that move the wearer, then "record_stop", which returns a film strip (frames of the run side by side, each marked with its time) and can save the video.',
+  'To see a motion and not only where it ended, record it: "record_start", the tools that move the wearer, then "record_stop", which returns a film strip (frames of the run side by side, each marked with its time) and saves the run where "out" says: a video (.webm), or an animated picture (.webp) that a pull request or a README shows moving.',
   'Simulated time moves only while a tool runs: a tool that moves the head or a hand returns when the motion is over, and "wait" lets time pass. The same tools in the same order give the same frames.',
 ].join('\n');
 
@@ -441,29 +454,50 @@ export class Toolbox {
       case 'record_start':
         return { value: { recording: true, ...(await page.startRecording(a)) } };
       case 'record_stop': {
-        const run = await page.stopRecording({ stripFrames: a.stripFrames });
+        const out = typeof a.out === 'string' && a.out ? resolve(a.out) : null;
+        if (out && !/\.(webm|webp)$/i.test(out)) {
+          throw new ToolError(
+            '"out" must end in .webm (a video) or .webp (an animated picture). Nothing was stopped.',
+          );
+        }
+        const run = await page.stopRecording({
+          stripFrames: a.stripFrames,
+          ...(out && /\.webp$/i.test(out)
+            ? { animation: { fps: a.animationFps, width: a.animationWidth } }
+            : {}),
+        });
+        const animation = run.animation;
         const saved: { file?: string; strip?: string } = {};
-        if (typeof a.out === 'string' && a.out) {
-          const file = resolve(a.out);
-          const strip = /\.[A-Za-z0-9]+$/.test(file)
-            ? file.replace(/\.[A-Za-z0-9]+$/, '.png')
-            : `${file}.png`;
-          mkdirSync(dirname(file), { recursive: true });
-          writeFileSync(file, run.video);
+        if (out) {
+          const strip = out.replace(/\.[A-Za-z0-9]+$/, '.png');
+          mkdirSync(dirname(out), { recursive: true });
+          writeFileSync(out, animation ? animation.data : run.video);
           writeFileSync(strip, run.strip);
-          saved.file = file;
+          saved.file = out;
           saved.strip = strip;
         }
         return {
           value: {
             view: run.view,
-            mimeType: run.mimeType,
-            codec: run.codec,
-            width: run.width,
-            height: run.height,
-            frames: run.frames,
-            seconds: run.seconds,
-            bytes: run.video.length,
+            ...(animation
+              ? {
+                  mimeType: animation.mimeType,
+                  width: animation.width,
+                  height: animation.height,
+                  frames: animation.frames,
+                  framesPerSecond: animation.fps,
+                  seconds: run.seconds,
+                  bytes: animation.data.length,
+                }
+              : {
+                  mimeType: run.mimeType,
+                  codec: run.codec,
+                  width: run.width,
+                  height: run.height,
+                  frames: run.frames,
+                  seconds: run.seconds,
+                  bytes: run.video.length,
+                }),
             stripTimes: run.stripTimes,
             ...saved,
             ...(run.note || !saved.file
@@ -472,7 +506,7 @@ export class Toolbox {
                     run.note,
                     saved.file
                       ? ''
-                      : 'The video was not saved: give "out" the path of a .webm file to keep it.',
+                      : 'The run was not saved: give "out" the path of a .webm file (a video) or a .webp file (an animated picture) to keep it.',
                   ]
                     .filter(Boolean)
                     .join(' '),

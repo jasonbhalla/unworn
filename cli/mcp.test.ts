@@ -44,6 +44,18 @@ function fakePage(calls: unknown[][]): PageLike {
     async stopRecording(options) {
       calls.push(['stopRecording', options]);
       return {
+        ...(options?.animation
+          ? {
+              animation: {
+                data: Buffer.from('an animation'),
+                mimeType: 'image/webp' as const,
+                width: 320,
+                height: 350,
+                frames: 16,
+                fps: 15,
+              },
+            }
+          : {}),
         video: Buffer.from('a video'),
         mimeType: 'video/webm',
         codec: 'vp9',
@@ -209,6 +221,31 @@ describe('the MCP server, protocol 2026-07-28 (no handshake)', () => {
       expect(result.note).toBeUndefined();
       expect(readFileSync(out, 'utf8')).toBe('a video');
       expect(readFileSync(result.strip)).toEqual(PNG);
+
+      // A path that ends in .webp asks for an animated picture, and that is what is saved.
+      const moving = join(folder, 'runs', 'first.webp');
+      const animated: any = await mcp.handle(
+        modern('tools/call', call('record_stop', { out: moving, animationWidth: 320 })),
+      );
+      expect(calls.at(-1)).toEqual(['stopRecording', { animation: { width: 320 } }]);
+      expect(JSON.parse(animated.result.content[0].text)).toMatchObject({
+        mimeType: 'image/webp',
+        width: 320,
+        frames: 16,
+        framesPerSecond: 15,
+        file: moving,
+        strip: join(folder, 'runs', 'first.png'),
+      });
+      expect(readFileSync(moving, 'utf8')).toBe('an animation');
+
+      // Any other ending is refused before anything is stopped.
+      const before = calls.length;
+      const refused: any = await mcp.handle(
+        modern('tools/call', call('record_stop', { out: join(folder, 'first.gif') })),
+      );
+      expect(refused.result.isError).toBe(true);
+      expect(refused.result.content[0].text).toContain('.webm (a video) or .webp');
+      expect(calls).toHaveLength(before);
     } finally {
       rmSync(folder, { recursive: true, force: true });
     }

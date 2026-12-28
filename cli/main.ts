@@ -79,7 +79,7 @@ function toolHelp(name: string): string {
       : []),
     ...(name === 'record_stop'
       ? [
-          '      On the command line the default is unworn-recording.webm, in the working directory.',
+          '      On the command line the default is unworn-recording.webm, in the working directory.\n      A name that ends in .webp gives an animated picture.',
         ]
       : []),
   ].join('\n');

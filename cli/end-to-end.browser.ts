@@ -455,6 +455,83 @@ describe('opening pages', () => {
     }
   });
 
+  it('gives a run as an animated picture, which the browser itself reads as one', async () => {
+    const page = await open({ device: 'virtual-reality' });
+    try {
+      await page.enterXR();
+      await page.startRecording({ width: 320, fps: 30 });
+      await page.command('look', { yaw: 90 });
+      await page.command('wait', { ms: 300 });
+      const run = await page.stopRecording({ animation: { fps: 10, holdMs: 700 } });
+      const animation = run.animation!;
+      expect(animation.mimeType).toBe('image/webp');
+      expect(animation.fps).toBe(10);
+      expect([animation.width, animation.height]).toEqual([run.width, run.height]);
+      // Every third frame of the video, and its last.
+      const thirds = Math.ceil(run.frames / 3);
+      expect(animation.frames).toBe((run.frames - 1) % 3 === 0 ? thirds : thirds + 1);
+      expect(animation.data.subarray(0, 4).toString('latin1')).toBe('RIFF');
+      expect(animation.data.subarray(8, 12).toString('latin1')).toBe('WEBP');
+
+      // The browser's own decoder of pictures: how many frames, how long each stays, and what
+      // the first and the last show.
+      const read = (await page.evaluate(`(async () => {
+        const bytes = Uint8Array.from(atob(${JSON.stringify(animation.data.toString('base64'))}), (c) => c.charCodeAt(0));
+        const decoder = new ImageDecoder({ data: bytes, type: 'image/webp' });
+        await decoder.tracks.ready;
+        await decoder.completed;
+        const track = decoder.tracks.selectedTrack;
+        const canvas = document.createElement('canvas');
+        const ctx = canvas.getContext('2d', { willReadFrequently: true });
+        const frames = [];
+        for (let i = 0; i < track.frameCount; i++) {
+          const { image } = await decoder.decode({ frameIndex: i });
+          const frame = { ms: image.duration / 1000, width: image.displayWidth, height: image.displayHeight };
+          if (i === 0 || i === track.frameCount - 1) {
+            canvas.width = image.displayWidth;
+            canvas.height = image.displayHeight;
+            ctx.drawImage(image, 0, 0);
+            const d = ctx.getImageData(0, 0, canvas.width, canvas.height).data;
+            let red = 0, green = 0;
+            for (let p = 0; p < d.length; p += 4) {
+              if (d[p] > 150 && d[p + 1] < 90 && d[p + 2] < 90) red++;
+              if (d[p + 1] > 150 && d[p] < 90 && d[p + 2] < 90) green++;
+            }
+            frame.red = red / (d.length / 4);
+            frame.green = green / (d.length / 4);
+          }
+          frames.push(frame);
+          image.close();
+        }
+        return { animated: track.animated, forever: track.repetitionCount === Infinity, frames };
+      })()`)) as {
+        animated: boolean;
+        forever: boolean;
+        frames: { ms: number; width: number; height: number; red?: number; green?: number }[];
+      };
+      expect(read.animated).toBe(true);
+      expect(read.forever).toBe(true);
+      expect(read.frames).toHaveLength(animation.frames);
+      for (const frame of read.frames)
+        expect([frame.width, frame.height]).toEqual([animation.width, animation.height]);
+      // A tenth of a second each, the last but one perhaps less, and the last held as asked.
+      const times = read.frames.map((frame) => frame.ms);
+      expect(times.at(-1)).toBe(700);
+      for (const ms of times.slice(0, -2)) expect(ms).toBe(100);
+      expect(times.at(-2)).toBeLessThanOrEqual(100);
+      const played = times.slice(0, -1).reduce((sum, ms) => sum + ms, 0) / 1000;
+      expect(Math.abs(played + 1 / 30 - run.seconds)).toBeLessThan(0.02);
+      const first = read.frames[0];
+      const last = read.frames.at(-1)!;
+      expect(first.red).toBeGreaterThan(0.01);
+      expect(first.green).toBe(0);
+      expect(last.green).toBeGreaterThan(0.01);
+      expect(last.red).toBe(0);
+    } finally {
+      await page.close();
+    }
+  });
+
   it('treats a page served over plain http from another name as secure, as WebXR pages are', async () => {
     // The name is made to lead to this machine; the browser would not trust it by itself.
     const named = url.replace('127.0.0.1', 'app.unworn-test.example');
@@ -636,6 +713,16 @@ describe('the command-line tool', () => {
       expect(recorded.strip).toBe(join(folder, 'runs', 'turn.png'));
       expect(readFileSync(video).length).toBe(recorded.bytes);
       expect(decodePng(readFileSync(recorded.strip)).width).toBeGreaterThan(128);
+
+      // The same as an animated picture, by the ending of the file's name.
+      await unworn('record_start', '--width', '128');
+      await unworn('look', '--yaw', '-20');
+      const moving = join(folder, 'runs', 'back.webp');
+      const animated = await unworn('record_stop', '--out', moving, '--animation-fps', '10');
+      expect(animated).toMatchObject({ mimeType: 'image/webp', framesPerSecond: 10, file: moving });
+      const webp = readFileSync(moving);
+      expect(webp.length).toBe(animated.bytes);
+      expect(webp.subarray(8, 16).toString('latin1')).toBe('WEBPVP8X');
 
       const failed = await run(process.execPath, [
         cli,

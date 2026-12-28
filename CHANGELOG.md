@@ -88,6 +88,9 @@ versions will follow [Semantic Versioning](https://semver.org/) once there is a 
   the video plays at the headset's speed however slowly the machine drew it. It is a WebM file
   (VP9) encoded by the browser, written by a small WebM writer of this project's own. With it
   comes a film strip: frames spread evenly over the run in one picture, each marked with its time.
+  A path that ends in `.webp` (or `{ animation: true }` in the library) gives the run as an
+  animated WebP picture, which a README, an issue or a pull request shows moving: frames of the
+  video, each compressed as a picture by the browser, in a container written here.
 - What the wearer is looking at: on a device that sees the room, `status` and the commands that
   move the head report `gaze` (the point of the room in the middle of the view, its distance and
   the surface's name), and the new `room` command lists the room's named places and flat surfaces

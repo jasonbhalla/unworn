@@ -101,7 +101,28 @@ export interface RecordedRun {
   strip: Buffer;
   /** The time of each frame of the strip, seconds. */
   stripTimes: number[];
+  /** The run as an animated picture (WebP), if one was asked for. */
+  animation?: {
+    data: Buffer;
+    mimeType: 'image/webp';
+    width: number;
+    height: number;
+    frames: number;
+    fps: number;
+  };
   note?: string;
+}
+
+/** How a run is made into an animated picture. */
+export interface AnimationRequest {
+  /** Frames for each second: no more than the recording has. Default 15. */
+  fps?: number;
+  /** Width in pixels: no more than the recording's. Default: the recording's. */
+  width?: number;
+  /** How hard the pictures are compressed, from 0 (small) to 1 (fine). Default 0.75. */
+  quality?: number;
+  /** How long the last frame stays before the animation starts again, milliseconds. Default 1000. */
+  holdMs?: number;
 }
 
 /** True for an address a browser trusts without https: this machine itself. */
@@ -577,17 +598,35 @@ export class HeadsetPage {
     };
   }
 
-  /** End the recording: the video, and a film strip of `stripFrames` of its frames (default 8). */
-  async stopRecording(options: { stripFrames?: number } = {}): Promise<RecordedRun> {
+  /**
+   * End the recording: the video, and a film strip of `stripFrames` of its frames (default 8).
+   * With `animation`, also the run as an animated picture (WebP), which a README, an issue or a
+   * pull request shows moving.
+   */
+  async stopRecording(
+    options: { stripFrames?: number; animation?: boolean | AnimationRequest } = {},
+  ): Promise<RecordedRun> {
     const made = (await this.evaluate(
-      `window.unworn.stopRecording(${JSON.stringify({ stripFrames: options.stripFrames, as: 'base64' })})`,
-      120_000,
-    )) as Omit<RecordedRun, 'video' | 'strip'> & { video: string; strip: string };
+      `window.unworn.stopRecording(${JSON.stringify({
+        stripFrames: options.stripFrames,
+        animation: options.animation,
+        as: 'base64',
+      })})`,
+      300_000,
+    )) as Omit<RecordedRun, 'video' | 'strip' | 'animation'> & {
+      video: string;
+      strip: string;
+      animation?: Omit<NonNullable<RecordedRun['animation']>, 'data'> & { data: string };
+    };
+    const { animation, ...rest } = made;
     return {
-      ...made,
+      ...rest,
       video: Buffer.from(made.video, 'base64'),
       strip: Buffer.from(made.strip.slice(made.strip.indexOf(',') + 1), 'base64'),
       seconds: Math.round(made.seconds * 1000) / 1000,
+      ...(animation
+        ? { animation: { ...animation, data: Buffer.from(animation.data, 'base64') } }
+        : {}),
     };
   }
 

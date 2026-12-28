@@ -33,7 +33,7 @@ import { NS_PER_MS } from '../sim/clock.js';
 import { createLivingRoom } from '../sim/room.js';
 import type { World } from '../sim/world.js';
 import { installWebXR } from '../webxr/install.js';
-import { Recorder, type RecorderResult } from './recorder.js';
+import { Recorder, type AnimationOptions, type RecorderResult } from './recorder.js';
 import type {
   RuntimeDepthTextureEncoding,
   RuntimeSubmission,
@@ -133,9 +133,14 @@ export interface RecordingOptions {
 }
 
 /** What a recording gives when it is stopped. */
-export interface Recording extends Omit<RecorderResult, 'video'> {
+export interface Recording extends Omit<RecorderResult, 'video' | 'animation'> {
   /** The video file: its bytes, or with `as: 'base64'` the same as text. */
   video: Uint8Array | string;
+  /** The run as an animated picture (WebP), if one was asked for: its bytes or text likewise. */
+  animation?: Omit<NonNullable<RecorderResult['animation']>, 'data'> & {
+    data: Uint8Array | string;
+    mimeType: 'image/webp';
+  };
   mimeType: 'video/webm';
   view: 'wearer' | 'app' | 'outside';
   /** Says so if the recording reached the greatest length a video may have. */
@@ -144,6 +149,8 @@ export interface Recording extends Omit<RecorderResult, 'video'> {
 
 /** The most frames one recording holds: two minutes at 30 a second. */
 const MAX_RECORDED_FRAMES = 3600;
+/** How early a recorded frame may be taken, microseconds. */
+const EARLY_US = 500;
 
 function toBase64(bytes: Uint8Array): string {
   let text = '';
@@ -565,10 +572,15 @@ export class Unworn {
 
   /**
    * End the recording and return the video (WebM), with a film strip: one picture of frames
-   * spread evenly over the run, each marked with its time.
+   * spread evenly over the run, each marked with its time. With `animation`, the run is also
+   * returned as an animated picture (WebP), which a README or a pull request shows moving.
    */
   stopRecording(
-    options: { stripFrames?: number; as?: 'bytes' | 'base64' } = {},
+    options: {
+      stripFrames?: number;
+      animation?: boolean | AnimationOptions;
+      as?: 'bytes' | 'base64';
+    } = {},
   ): Promise<Recording> {
     const run = this.queue.then(async () => {
       const recorder = this.recorder;
@@ -577,10 +589,23 @@ export class Unworn {
       try {
         // The state at the end, if time has moved since the last frame.
         this.recordFrame(true);
-        const result = await recorder.finish(options.stripFrames);
+        const { animation, ...result } = await recorder.finish(
+          options.stripFrames,
+          options.animation === true ? {} : options.animation || undefined,
+        );
+        const bytes = (data: Uint8Array) => (options.as === 'base64' ? toBase64(data) : data);
         return {
           ...result,
-          video: options.as === 'base64' ? toBase64(result.video) : result.video,
+          video: bytes(result.video),
+          ...(animation
+            ? {
+                animation: {
+                  ...animation,
+                  data: bytes(animation.data),
+                  mimeType: 'image/webp' as const,
+                },
+              }
+            : {}),
           mimeType: 'video/webm' as const,
           view: state.picture.view ?? 'wearer',
           ...(state.cut
@@ -606,7 +631,9 @@ export class Unworn {
     const state = this.recordingState;
     if (!recorder || !state) return;
     const us = Math.round((this.headset.nowNs - state.startNs) / 1000);
-    if (now ? us <= recorder.lastUs : us < state.nextUs) return;
+    // Half a millisecond early counts as due: the display's frames fall on whole periods of the
+    // video only as nearly as numbers allow (three frames of 90 Hz are one of 30).
+    if (now ? us <= recorder.lastUs : us < state.nextUs - EARLY_US) return;
     if (recorder.frames >= MAX_RECORDED_FRAMES) {
       state.cut = true;
       return;
@@ -616,7 +643,7 @@ export class Unworn {
     recorder.add(canvas, us);
     // The next is due at the next whole frame period after this one.
     const period = 1e6 / recorder.fps;
-    state.nextUs = (Math.floor(us / period + 1e-6) + 1) * period;
+    state.nextUs = (Math.floor((us + EARLY_US) / period) + 1) * period;
   }
 
   /**

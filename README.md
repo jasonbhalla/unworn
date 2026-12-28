@@ -36,8 +36,17 @@ npm install --save-dev github:jasonbhalla/unworn   # not on npm yet: this instal
 npx unworn open http://localhost:5173/ --enter     # your page, on a mixed-reality headset; clicks its XR button
 npx unworn screenshot --out view.png               # what the wearer sees
 npx unworn click --pixel 480,520                   # pull the trigger on what is seen at that pixel
+npx unworn record_start                            # record what follows…
+npx unworn look --yaw 40
+npx unworn record_stop --out run.webp              # …as an animated picture (or run.webm, a video)
 npx unworn close
 ```
+
+<img src="docs/images/run.webp" width="360" alt="A run recorded by the tool, as the wearer sees it through the lens of the simulated headset: a room with a table, a sofa and a bookcase, and the blocks of a three.js app floating in it. The wearer clicks at a block, turns to the sofa, clicks again, walks forward and turns back.">
+
+_Recorded this way on [the three.js example](site/examples/three/main.ts) of this repository, with
+a click, a turn, another click, a few steps and a turn back between `record_start` and
+`record_stop`. The room is the simulated one; the blocks are the app's._
 
 It needs Node 22.12 or newer and Chrome, Chromium or Edge.
 [More on this below](#drive-it-from-a-shell-a-test-or-a-coding-agent), and all of it in
@@ -223,8 +232,8 @@ What makes it fit for tests and agents:
   and walking stops at the furniture. The app is woken for every frame of the display with a
   predicted pose, as on a device.
 - **A run can be recorded**: a video in simulated time, which plays at the headset's speed however
-  slowly the machine drew it, and a film strip of the run in one picture, for a reader that takes
-  pictures and not videos.
+  slowly the machine drew it; an animated picture that a pull request shows moving; and a film
+  strip of the run in one picture, for a reader that takes pictures and not videos.
 - **It answers in sentences.** A wrong argument, a missing button or an error thrown by the page
   comes back saying what happened and what to change, and a click lists the WebXR events the page
   was given for it.
@@ -322,8 +331,8 @@ once, when tracking starts, so that the demo's content has a place to be.
 - [ ] **Automation.** Done: commands that move the head and hands, walk through the room and read
       back what was shown, as a command-line tool, an MCP server, a library for Node test suites
       and a page interface, driving headless Chrome with reproducible time; aiming a controller at
-      what is seen; what of the room the wearer is looking at; recording a run as a video and
-      a film strip. To come: a package on npm, rooms of your own.
+      what is seen; what of the room the wearer is looking at; recording a run as a video, an
+      animated picture and a film strip. To come: a package on npm, rooms of your own.
 - [ ] **Room mapping** and **hand tracking.**
 
 Help is welcome on every line of this list, including the ones in progress.

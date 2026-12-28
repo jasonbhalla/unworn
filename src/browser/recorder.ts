@@ -10,9 +10,36 @@
  * Beside the video it keeps small copies of frames spread evenly over the run, and at the end
  * lays some of them out in one picture, each marked with its time: a film strip. A program that
  * reads pictures and not videos (a coding agent, a test report) sees the run in it at a glance.
+ *
+ * The same run can be had as an animated picture (WebP), which a README, an issue or a pull
+ * request shows moving where it shows a video file only as a link. The video is played back
+ * through the browser's decoder, and some of its frames, each compressed as a picture by the
+ * browser, go into an animation.
  */
 
+import { writeAnimatedWebp, type WebpFrame } from './webp.js';
 import { writeWebm, type WebmFrame } from './webm.js';
+
+export interface AnimationOptions {
+  /** Frames for each second: no more than the recording has. Default 15. */
+  fps?: number;
+  /** Width in pixels: no more than the recording's. Default: the recording's. */
+  width?: number;
+  /** How hard the pictures are compressed, from 0 (small) to 1 (fine). Default 0.75. */
+  quality?: number;
+  /** How long the last frame stays before the animation starts again, milliseconds. Default 1000. */
+  holdMs?: number;
+}
+
+/** A run as an animated picture. */
+export interface Animation {
+  /** The bytes of the file (animated WebP). */
+  data: Uint8Array;
+  width: number;
+  height: number;
+  frames: number;
+  fps: number;
+}
 
 export interface RecorderOptions {
   /** Frames per second of simulated time. */
@@ -33,6 +60,8 @@ export interface RecorderResult {
   /** The film strip: a PNG as a data URL, and the time of each of its frames, seconds. */
   strip: string;
   stripTimes: number[];
+  /** The run as an animated picture, if one was asked for. */
+  animation?: Animation;
 }
 
 /** How many small copies are kept for the film strip. */
@@ -73,6 +102,8 @@ export class Recorder {
 
   private constructor(
     private readonly encoder: VideoEncoder,
+    /** The codec as the browser's encoder and decoder name it. */
+    private readonly codecName: string,
     readonly codec: 'vp9' | 'vp8',
     readonly width: number,
     readonly height: number,
@@ -119,7 +150,7 @@ export class Recorder {
         error: (error) => recorder?.fail(error),
       });
       encoder.configure(config);
-      recorder = new Recorder(encoder, name, width, height, options.fps);
+      recorder = new Recorder(encoder, codec, name, width, height, options.fps);
       return recorder;
     }
     throw new Error('This browser can encode neither VP9 nor VP8 video.');
@@ -192,8 +223,11 @@ export class Recorder {
     if (this.encoder.state !== 'closed') this.encoder.close();
   }
 
-  /** Finish the video: `stripFrames` frames of the run go into the film strip. */
-  async finish(stripFrames = 8): Promise<RecorderResult> {
+  /**
+   * Finish the video: `stripFrames` frames of the run go into the film strip. With `animation`,
+   * the run is also given as an animated picture.
+   */
+  async finish(stripFrames = 8, animation?: AnimationOptions): Promise<RecorderResult> {
     if (this.frames === 0) throw new Error('The recording has no frames.');
     try {
       await this.encoder.flush();
@@ -211,6 +245,7 @@ export class Recorder {
       durationUs,
     });
     const { strip, times } = this.filmStrip(stripFrames);
+    const animated = animation ? await this.animate(animation) : undefined;
     return {
       video,
       codec: this.codec,
@@ -220,6 +255,94 @@ export class Recorder {
       seconds: durationUs / 1e6,
       strip,
       stripTimes: times,
+      ...(animated ? { animation: animated } : {}),
+    };
+  }
+
+  /**
+   * The finished video as an animated picture: it is played back through the browser's decoder,
+   * and every frame that is kept is drawn, compressed as a WebP picture by the browser, and put
+   * into an animated WebP with the time until the next.
+   */
+  private async animate(options: AnimationOptions): Promise<Animation> {
+    if (typeof VideoDecoder !== 'function')
+      throw new Error("An animation needs the browser's video decoder (WebCodecs).");
+    const fps = Math.min(this.fps, Math.max(1, options.fps ?? 15));
+    const every = Math.max(1, Math.round(this.fps / fps));
+    const quality = Math.min(1, Math.max(0, options.quality ?? 0.75));
+    const width = Math.round(Math.min(this.width, Math.max(16, options.width ?? this.width)));
+    const height = Math.max(1, Math.round((this.height * width) / this.width));
+    const canvas = document.createElement('canvas');
+    canvas.width = width;
+    canvas.height = height;
+    const ctx = canvas.getContext('2d', { alpha: false })!;
+    ctx.imageSmoothingQuality = 'high';
+
+    const last = this.chunks.length - 1;
+    const pictures: { timeUs: number; data: Uint8Array }[] = [];
+    let index = 0;
+    let failure: Error | null = null;
+    const decoder = new VideoDecoder({
+      output: (frame) => {
+        try {
+          // Frames come out in the order they went in.
+          const keep = index % every === 0 || index === last;
+          index++;
+          if (!keep || failure) return;
+          ctx.drawImage(frame, 0, 0, width, height);
+          const url = canvas.toDataURL('image/webp', quality);
+          if (!url.startsWith('data:image/webp'))
+            throw new Error('This browser cannot write WebP pictures.');
+          const text = atob(url.slice(url.indexOf(',') + 1));
+          const data = new Uint8Array(text.length);
+          for (let i = 0; i < text.length; i++) data[i] = text.charCodeAt(i);
+          pictures.push({ timeUs: frame.timestamp, data });
+        } catch (error) {
+          failure ??= error instanceof Error ? error : new Error(String(error));
+        } finally {
+          frame.close();
+        }
+      },
+      error: (error) => {
+        failure ??= error;
+      },
+    });
+    try {
+      decoder.configure({
+        codec: this.codecName,
+        codedWidth: this.width,
+        codedHeight: this.height,
+      });
+      for (const chunk of this.chunks) {
+        decoder.decode(
+          new EncodedVideoChunk({
+            type: chunk.key ? 'key' : 'delta',
+            timestamp: chunk.timestampUs,
+            data: chunk.data,
+          }),
+        );
+      }
+      await decoder.flush();
+    } finally {
+      if (decoder.state !== 'closed') decoder.close();
+    }
+    if (failure) throw failure;
+    if (pictures.length === 0) throw new Error('The video gave no frames for an animation.');
+
+    const hold = Math.max(0, options.holdMs ?? 1000);
+    const frames: WebpFrame[] = pictures.map((picture, i) => ({
+      data: picture.data,
+      durationMs:
+        i + 1 < pictures.length
+          ? (pictures[i + 1].timeUs - picture.timeUs) / 1000
+          : Math.max(hold, 1000 / this.fps),
+    }));
+    return {
+      data: writeAnimatedWebp({ width, height, frames }),
+      width,
+      height,
+      frames: frames.length,
+      fps: this.fps / every,
     };
   }
 

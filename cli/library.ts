@@ -21,6 +21,7 @@ import { commands as definitions, status } from '../src/control/commands.js';
 
 export { DEVICES, HeadsetPage, PageError } from './page.js';
 export type {
+  AnimationRequest,
   LogEntry,
   OpenOptions,
   Picture,

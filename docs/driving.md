@@ -139,7 +139,7 @@ JSON Schema.
 | `set_app_frame_time` | Set how long the app is taken to need for a frame, to see it at a low frame rate.                                                                                                 |
 | `screenshot`         | A picture: `--view wearer` (through the lens), `app` (the frame the page drew), `outside` (the simulated room with the wearer in it) or `page` (the browser window).              |
 | `record_start`       | Start recording a video of the wearer's view (or `--view app`, `outside`), in simulated time.                                                                                     |
-| `record_stop`        | End the recording: `--out run.webm` saves the video, and a film strip of it beside it as `run.png`.                                                                               |
+| `record_stop`        | End the recording: `--out run.webm` saves a video, `--out run.webp` an animated picture; a film strip of the run is saved beside it as `run.png`.                                 |
 | `evaluate`           | Run JavaScript in the page and return its value: `unworn evaluate "app.state"`.                                                                                                   |
 | `console`            | What the page wrote to its console, and its errors.                                                                                                                               |
 
@@ -170,6 +170,15 @@ unworn click --pixel 385,700
 unworn record_stop --out run.webm         # writes run.webm, and run.png: a film strip of the run
 ```
 
+End the name in `.webp` and the run is saved as an animated picture, which a README, an issue or a
+pull request shows moving, where it shows a video file only as a link:
+
+```bash
+unworn record_stop --out run.webp         # --animation-fps 15; --animation-width as recorded
+```
+
+![An animated picture of a run of six seconds on the simulated headset: the wearer clicks at a block on the table, turns to the sofa, clicks again, walks forward and turns back](images/run.webp)
+
 ![A film strip: eight frames of a run of 5.6 seconds, each marked with its time. The wearer clicks at a block on the table, turns to the sofa, clicks again, walks forward and turns back](images/film-strip.jpg)
 
 The video's frames are taken as simulated time passes, 30 for each second of it. So it plays at
@@ -179,11 +188,18 @@ a WebM file (VP9), encoded by the browser itself.
 
 The film strip is one picture of frames spread evenly over the run, each marked with its time
 (`--strip-frames 8`). It is the run for a reader that takes pictures and not videos: a coding
-agent, a test report, a pull request. Through the MCP server, `record_stop` returns the film strip
-as a picture, and saves the video only if `out` is given.
+agent, a test report. Through the MCP server, `record_stop` returns the film strip as a picture,
+and saves the run only if `out` is given.
+
+The animated picture is made from the video: it is played back through the browser's decoder, and
+every second frame (for 15 a second) is compressed as a WebP picture by the browser and put into
+an animated WebP file. It plays without end, and its last frame stays for a second before it
+starts again. The pictures are compressed one by one, so it is larger than the video: the one
+above, 480 pixels wide and six seconds long, is 1.8 MB.
 
 A recording holds at most 3600 frames (two minutes at 30 a second) and says so if it was cut. The
-video has been played in Chrome; other players have not been tried.
+video has been played in Chrome, and the animated picture read back by Chrome and by libwebp;
+other players have not been tried.
 
 ### When a click does nothing
 
@@ -380,7 +396,8 @@ test('the trigger switches the cube that is pointed at', async () => {
 `HeadsetPage.open()` takes the options of `unworn open` (`device`, `tracking`, `seed`, `clock`,
 `renderScale`, `headless`, the window's `width` and `height`…), and the page has `enterXR()`,
 `exitXR()`, `command(name, arguments)` for every command in the table above, `screenshot()`,
-`startRecording()` and `stopRecording()` (the video and the film strip as buffers), `evaluate()`
+`startRecording()` and `stopRecording()` (the video and the film strip as buffers, and with
+`{ animation: true }` the animated picture too), `evaluate()`
 for JavaScript in the page, `logs()` and `newErrors()` for what the page reported, and `close()`. `commands` is the list of commands with the JSON Schema of their arguments. The
 module is an ES module with type declarations, has no dependencies, and starts the Chrome,
 Chromium or Edge that is installed, over the Chrome DevTools Protocol. On a machine with no

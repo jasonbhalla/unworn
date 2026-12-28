@@ -36,7 +36,7 @@ node dist/cli.mjs close
   `click` shows the aim before the press.
 - To see a motion and not only its end: `record_start`, the commands, `record_stop --out run.webm`.
   Beside the video it writes `run.png`, a film strip: frames of the run side by side, each marked
-  with its time.
+  with its time. `--out run.webp` gives an animated picture, which a pull request shows moving.
 - On a device that sees the room, `status` and the commands that move the head report `gaze` (the
   point of the room in the middle of the wearer's view, and the surface's name), and `room` lists
   the room's surfaces: the truth to hold an AR app's placement against.
