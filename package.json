@@ -71,6 +71,7 @@
     "test:watch": "vitest",
     "test:browser": "npm run build:lib && vitest run --config vitest.browser.config.ts",
     "test:compat": "npm run build:lib && npm --prefix compat test",
+    "test:example": "npm run build:lib && node scripts/test-example.mjs",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
     "check": "npm run typecheck && npm run format:check && npm run test"

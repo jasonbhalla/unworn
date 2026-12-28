@@ -409,6 +409,10 @@ The same simulated headset can also be put into a page that another tool drives:
 `import { install } from 'unworn/browser'`, or the script `unworn/unworn.js`
 ([In the page](#in-the-page)).
 
+[`examples/test-a-webxr-app`](../examples/test-a-webxr-app) is a whole project of this kind to
+copy: a small WebXR app, its tests for Node's own test runner, and a workflow that runs them on
+GitHub and keeps the pictures of what the wearer saw.
+
 The end-to-end tests of this repository use the class the same way:
 [`cli/end-to-end.browser.ts`](../cli/end-to-end.browser.ts) opens a small WebXR page, turns the
 head, clicks, and checks the colours in the pictures.

@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Three cubes: a small WebXR app</title>
+    <style>
+      body {
+        margin: 0;
+        font:
+          16px/1.4 system-ui,
+          sans-serif;
+        background: #05080f;
+        color: #e6ebf0;
+        display: grid;
+        place-items: center;
+        min-height: 100vh;
+      }
+      canvas {
+        position: fixed;
+        width: 1px;
+        height: 1px;
+        opacity: 0;
+      }
+      button {
+        font: inherit;
+        padding: 12px 22px;
+        border-radius: 10px;
+        border: 1px solid #3a4552;
+        background: #1a2029;
+        color: inherit;
+        cursor: pointer;
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <button id="enter" type="button" hidden>Enter VR</button>
+      <p id="message"></p>
+    </main>
+    <canvas id="canvas"></canvas>
+    <script type="module" src="./main.js"></script>
+  </body>
+</html>

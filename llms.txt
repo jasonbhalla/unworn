@@ -17,7 +17,7 @@ npx unworn tools --json                               # every command, with JSON
 npx -y github:jasonbhalla/unworn mcp                  # the same commands as an MCP server (stdio)
 ```
 
-From a test suite in Node, the same driver is a typed library: `import { HeadsetPage } from 'unworn'`, then `const page = await HeadsetPage.open({ url })`, `await page.enterXR()`, `await page.command('click', { pixel: [385, 700] })`, `await page.screenshot()`, `await page.evaluate('…')`, `await page.close()`.
+From a test suite in Node, the same driver is a typed library: `import { HeadsetPage } from 'unworn'`, then `const page = await HeadsetPage.open({ url })`, `await page.enterXR()`, `await page.command('click', { pixel: [385, 700] })`, `await page.screenshot()`, `await page.evaluate('…')`, `await page.close()`. A whole project to copy (a small WebXR app, its tests and a GitHub Actions workflow) is in [examples/test-a-webxr-app](https://github.com/jasonbhalla/unworn/tree/main/examples/test-a-webxr-app).
 
 With nothing installed, `npx -y github:jasonbhalla/unworn <command>` runs the same tool. In a checkout of the repository, `npm install` builds it and the command is `node dist/cli.mjs`.
 

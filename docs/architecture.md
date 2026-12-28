@@ -88,6 +88,7 @@ shaders, and the views that people look at.
 | `src/browser/`  | What a page loads: `install()` puts the headset behind `navigator.xr` and `window.unworn`; pictures and recordings.                                                                                                                                  |
 | `cli/`          | The `unworn` command, the MCP server and the library for Node: they open a page in Chrome and talk to `window.unworn`.                                                                                                                               |
 | `site/`         | The explorer (the page `npm run dev` serves) and the three.js example.                                                                                                                                                                               |
+| `examples/`     | A project to copy: a small WebXR app, its tests on the simulated headset, and a workflow for GitHub.                                                                                                                                                 |
 | `compat/`       | Pages written with other libraries, and tests that run them on the simulated headset. A package of its own.                                                                                                                                          |
 
 ## How a WebXR page gets in
@@ -162,5 +163,6 @@ commands give the same frames whatever the speed of the machine.
 - `npm run test:browser`: the tool end to end in a real headless Chrome
   (`cli/end-to-end.browser.ts`), with small pages in `cli/testing/`.
 - `npm run test:compat`: pages written with A-Frame, Babylon.js and PlayCanvas (`compat/`).
+- `npm run test:example`: the project in `examples/`, run against the checkout.
 
-Continuous integration runs all three for every change.
+Continuous integration runs all four for every change.

@@ -62,6 +62,10 @@ versions will follow [Semantic Versioning](https://semver.org/) once there is a 
   parts of the headset off one at a time, moves the wearer's head so that each effect shows, and
   says what to look at, with the measured error beside it. It follows the device that is chosen,
   and on a narrow screen its card sits under the view.
+- `examples/test-a-webxr-app`: a project to copy, with a small WebXR app, tests that run it on the
+  simulated headset with Node's own test runner, and a GitHub Actions workflow. `npm run
+test:example` runs it against the checkout, and continuous integration does so on Linux and
+  Windows.
 - `docs/architecture.md`: a map of the code, and where each kind of change goes.
 - The checks and the browser tests run on Windows in continuous integration, beside Linux. Two
   faults that the first Windows run found are fixed: the command-line tool could not say which

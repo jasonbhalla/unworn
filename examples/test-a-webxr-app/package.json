@@ -1,0 +1,15 @@
+{
+  "name": "test-a-webxr-app",
+  "private": true,
+  "type": "module",
+  "description": "A small WebXR app and a test that runs it on a simulated headset, with no device.",
+  "scripts": {
+    "test": "node --test"
+  },
+  "devDependencies": {
+    "unworn": "github:jasonbhalla/unworn"
+  },
+  "engines": {
+    "node": ">=22.12"
+  }
+}

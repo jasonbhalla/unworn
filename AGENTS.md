@@ -78,6 +78,7 @@ cli/            the `unworn` command and MCP server: starts Chrome, puts Unworn 
 src/gl/         WebGL2 drawing
 site/           the explorer page, and example apps in site/examples/
 compat/         pages written with A-Frame, Babylon.js and PlayCanvas, and tests that run them
+examples/       a project to copy: a small WebXR app, its tests on the simulated headset, a workflow
 docs/           conventions.md (read first), architecture.md (how the parts fit and where a change
                 goes), and one document per stage
 ```

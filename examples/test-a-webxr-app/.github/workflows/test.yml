@@ -1,0 +1,29 @@
+# Runs the WebXR app's tests on a simulated headset. Copy this file to
+# .github/workflows/ at the top of your own repository.
+name: WebXR tests
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+      - run: npm install
+      # The runner's own Chrome is used; nothing is downloaded.
+      - run: npm test
+      # What the wearer saw, to look at when a test fails (and when it passes).
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: what-the-wearer-saw
+          path: test-results/
