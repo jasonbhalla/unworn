@@ -21,7 +21,7 @@ function setup(restlessness = 0, seed = 1) {
 }
 
 /** The point of the ray nearest to `target`, as a distance from it. */
-function missDistance(worldFromRay: Pose, target: number[]): number {
+function missDistance(worldFromRay: Pose, target: ArrayLike<number>): number {
   const local = pose.inverseTransformPoint(worldFromRay, target);
   // The ray runs along −Z from the origin.
   return local[2] < 0 ? Math.hypot(local[0], local[1]) : v3.length(local);
@@ -112,6 +112,55 @@ describe('hands', () => {
     expect(v3.distance(palm, shoulder)).toBeCloseTo(0.62, 9);
     const along = v3.normalize(v3.sub(palm, shoulder));
     expect(v3.dot(along, v3.normalize(v3.sub(far, shoulder)))).toBeCloseTo(1, 9);
+  });
+
+  it('lay the ray along a line of sight, so that it meets whatever lies on the line', () => {
+    const { hands, run } = setup();
+    // A line from where the left eye is, down and to the left of straight ahead.
+    const origin = [-0.032, 1.62, -0.08];
+    const direction = v3.normalize([-0.3, -0.35, -1]);
+    hands.enqueue('right', { type: 'aimAlong', origin, direction });
+    run(1300);
+    const ray = hands.state('right').worldFromRay;
+    // Points on the line at any distance are on the ray: near, across the room, far away.
+    for (const distance of [0.6, 2, 30]) {
+      expect(missDistance(ray, v3.addScaled(origin, direction, distance))).toBeLessThan(1e-9);
+    }
+    // The controller is held 40 cm along the line, and the palm is within the arm's reach.
+    expect(v3.distance(ray.p, origin)).toBeCloseTo(0.4, 9);
+    const shoulder = [0.2, 1.62 - 0.2, 0.09];
+    expect(v3.distance(hands.state('right').worldFromGrip.p, shoulder)).toBeLessThan(0.62);
+  });
+
+  it("keeps the ray on the line while the body sways, to within the hand's tremor", () => {
+    const { hands, run } = setup(1);
+    const origin = [-0.032, 1.62, -0.08];
+    const direction = v3.normalize([0.2, -0.1, -1]);
+    hands.enqueue('right', { type: 'aimAlong', origin, direction });
+    run(1300);
+    let worst = 0;
+    for (let i = 0; i < 40; i++) {
+      run(50);
+      const ray = hands.state('right').worldFromRay;
+      worst = Math.max(worst, missDistance(ray, v3.addScaled(origin, direction, 2)));
+    }
+    // Two metres away: a few centimetres of drift and tremor, and no more.
+    expect(worst).toBeGreaterThan(0.001);
+    expect(worst).toBeLessThan(0.06);
+  });
+
+  it('holds the controller as near a line as the arm reaches, and still points along it', () => {
+    const { hands, run } = setup();
+    // A line that passes two metres to the wearer's right, going away.
+    const origin = [2, 1.4, 0];
+    const direction = [0, 0, -1];
+    hands.enqueue('right', { type: 'aimAlong', origin, direction });
+    run(1300);
+    const state = hands.state('right');
+    const shoulder = [0.2, 1.62 - 0.2, 0.09];
+    expect(v3.distance(state.worldFromGrip.p, shoulder)).toBeCloseTo(0.62, 9);
+    expect(state.worldFromGrip.p[0]).toBeGreaterThan(0.6);
+    expect(quat.rotate(state.worldFromRay.q, [0, 0, -1])[2]).toBeCloseTo(-1, 9);
   });
 
   it('move smoothly from one pose to the next', () => {

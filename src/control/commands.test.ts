@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { mixedRealityHeadset } from '../display/profile.js';
 import { Headset } from '../headset/headset.js';
-import { quat, v3 } from '../math/index.js';
+import type { HeadsetRuntime } from '../headset/xr-runtime.js';
+import { pose, quat, v3 } from '../math/index.js';
 import { createLivingRoom } from '../sim/room.js';
 import { CommandError, commands, runCommand, type ControlTarget } from './commands.js';
 import { validate } from './schema.js';
@@ -117,6 +118,122 @@ describe('the commands', () => {
     expect(state.buttons.trigger.pressed).toBe(false);
   });
 
+  it("aim a controller through a pixel of the wearer's view, at whatever is seen there", async () => {
+    const t = target();
+    // What a page answers: the line of sight of the left eye through the pixel asked for. Here,
+    // a line from the eye that goes down and to the left by an amount that grows with the pixel.
+    const asked: number[][] = [];
+    const picture = { width: 960, height: 1000, eye: 'left' as const };
+    let origin = v3.vec3();
+    let direction = v3.vec3();
+    t.sightLine = ([x, y]) => {
+      asked.push([x, y]);
+      if (x >= picture.width || y >= picture.height) return { picture, line: null };
+      const head = t.headset.wearer.kinematics.worldFromHead;
+      origin = pose.transformPoint(head, [-0.032, 0, 0]);
+      direction = quat.rotate(head.q, v3.normalize([-x / 1000, -y / 1000, -1]));
+      return { picture, line: { origin, direction } };
+    };
+    const result = (await runCommand(t, 'point', { pixel: [200, 300] })) as Record<string, unknown>;
+    expect(asked).toEqual([[200, 300]]);
+    expect(result.pixel).toEqual([200, 300]);
+    expect(result.picture).toEqual(picture);
+    expect(result.note).toBeUndefined();
+    // The ray lies on the line: a point a metre along it and one ten metres along it are on
+    // the ray, so it meets what the eye sees there at any distance.
+    const ray = t.headset.hands.state('right').worldFromRay;
+    for (const distance of [1, 10]) {
+      const local = pose.inverseTransformPoint(ray, v3.addScaled(origin, direction, distance));
+      expect(local[2]).toBeLessThan(0);
+      expect(Math.hypot(local[0], local[1])).toBeLessThan(1e-6);
+    }
+
+    // The same with a click, and with the other hand.
+    const clicked = (await runCommand(t, 'click', { hand: 'left', pixel: [40, 500] })) as {
+      pixel: number[];
+    };
+    expect(clicked.pixel).toEqual([40, 500]);
+    const left = t.headset.hands.state('left').worldFromRay;
+    const far = pose.inverseTransformPoint(left, v3.addScaled(origin, direction, 5));
+    expect(Math.hypot(far[0], far[1])).toBeLessThan(1e-6);
+
+    // A pixel that is not in the picture, a pixel together with a point, neither, and a headset
+    // with no picture to count pixels in.
+    const before = t.headset.nowNs;
+    await expect(runCommand(t, 'click', { pixel: [960, 10] })).rejects.toThrow(
+      "The pixel 960,10 is outside the picture of the wearer's view, which is 960 by 1000",
+    );
+    await expect(runCommand(t, 'point', { pixel: [1, 1], target: [0, 1, -1] })).rejects.toThrow(
+      'Give "target" or "pixel", not both.',
+    );
+    await expect(runCommand(t, 'point', {})).rejects.toThrow('Give "target", a point, or "pixel"');
+    delete t.sightLine;
+    await expect(runCommand(t, 'point', { pixel: [1, 1] })).rejects.toThrow(
+      'which only a page in a browser has',
+    );
+    expect(t.headset.nowNs).toBe(before);
+  });
+
+  it("say so when the line of sight is out of the arm's reach", async () => {
+    const t = target();
+    const picture = { width: 960, height: 1000, eye: 'left' as const };
+    // A line that passes three metres above the wearer.
+    t.sightLine = () => ({ picture, line: { origin: [0, 4.6, 0], direction: [0, 0, -1] } });
+    const result = (await runCommand(t, 'point', { pixel: [1, 1] })) as { note: string };
+    expect(result.note).toContain('could not bring the controller onto this line of sight');
+  });
+
+  it('say so when the point to aim at is behind the wearer', async () => {
+    const t = target();
+    const head = t.headset.wearer.kinematics.worldFromHead;
+    const ahead = pose.transformPoint(head, [0.3, -0.4, -1.5]);
+    const behind = pose.transformPoint(head, [0.3, -0.4, 1.5]);
+    const fine = (await runCommand(t, 'point', { target: [...ahead], space: 'world' })) as {
+      note?: string;
+    };
+    expect(fine.note).toBeUndefined();
+    const odd = (await runCommand(t, 'click', { target: [...behind], space: 'world' })) as {
+      note?: string;
+    };
+    expect(odd.note).toContain('The target is behind the wearer, 1');
+    expect(odd.note).toContain('Aim with "pixel"');
+  });
+
+  it('say what the page was sent for a click', async () => {
+    const t = target();
+    // A page with no session is sent nothing.
+    const given = [
+      { type: 'selectstart', hand: 'left' },
+      { type: 'select', hand: 'left' },
+      { type: 'selectend', hand: 'left' },
+      { type: 'squeezestart', hand: 'right' },
+    ];
+    let taken = 0;
+    t.takeInputEvents = () => (taken++ % 2 === 0 ? [] : given);
+    const none = (await runCommand(t, 'click', { hand: 'left' })) as Record<string, unknown>;
+    expect(none.events).toEqual([]);
+    expect(none.note).toBe('No XR session is running: the page was sent no events.');
+
+    // With a session: the events of the hand that clicked, in order.
+    t.runtime = {
+      sessionMode: 'immersive-vr',
+      worldFromOrigin: pose.identity(),
+      originHeightAboveFloor: () => 0,
+    } as unknown as HeadsetRuntime;
+    const some = (await runCommand(t, 'click', { hand: 'left' })) as Record<string, unknown>;
+    expect(some.events).toEqual(['selectstart', 'select', 'selectend']);
+    expect(some.note).toBeUndefined();
+    const other = (await runCommand(t, 'press', { hand: 'right', button: 'squeeze' })) as {
+      events: string[];
+    };
+    expect(other.events).toEqual(['squeezestart']);
+
+    // A headset driven with no page says nothing about events.
+    delete t.takeInputEvents;
+    const plain = (await runCommand(t, 'click', {})) as Record<string, unknown>;
+    expect('events' in plain).toBe(false);
+  });
+
   it('hold a control until it is released', async () => {
     const t = target();
     const held = (await runCommand(t, 'press', { button: 'squeeze' })) as {
@@ -195,6 +312,9 @@ describe('the commands', () => {
     await expect(runCommand(t, 'look', { yaw: Infinity })).rejects.toThrow(CommandError);
     await expect(runCommand(t, 'point', { target: [1, 2] })).rejects.toThrow(
       'target must have exactly 3 items',
+    );
+    await expect(runCommand(t, 'click', { pixel: [1, 2, 3] })).rejects.toThrow(
+      'pixel must have exactly 2 items',
     );
     await expect(runCommand(t, 'fly', {})).rejects.toThrow('There is no command "fly"');
     await expect(runCommand(t, 'walk', {})).rejects.toThrow('Say how far to walk');

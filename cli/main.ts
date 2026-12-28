@@ -15,7 +15,14 @@
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { commandFirst, describeOptions, kebab, parseArguments, UsageError } from './args.js';
+import {
+  commandFirst,
+  describeOptions,
+  kebab,
+  nearest,
+  parseArguments,
+  UsageError,
+} from './args.js';
 import { ask, runDaemon } from './daemon.js';
 import { McpServer, serveStdio } from './mcp.js';
 import { HeadsetPage } from './page.js';
@@ -129,7 +136,15 @@ async function main(words: string[]): Promise<number> {
 
   const spec = toolSpecs.find((t) => t.name === command || t.name === command.replace(/-/g, '_'));
   if (!spec) {
-    console.error(`unworn: there is no command "${command}".\n\n${overview()}`);
+    const names = [...toolSpecs.map((t) => t.name), 'mcp', 'tools', 'help', 'version'];
+    const near = nearest(command, names);
+    console.error(
+      `unworn: there is no command "${command}". ` +
+        (near.length
+          ? `Did you mean ${near.map((name) => `"${name}"`).join(' or ')}?`
+          : `The commands are: ${names.join(', ')}.`) +
+        ' "unworn --help" says what each does.',
+    );
     return 2;
   }
   if (rest.includes('--help') || rest.includes('-h')) {

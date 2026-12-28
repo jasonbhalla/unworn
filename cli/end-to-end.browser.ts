@@ -124,6 +124,59 @@ describe('a WebXR page on the simulated headset', () => {
     expect(await page.evaluate('app.selects.length')).toBe(1);
   });
 
+  it('clicks what the wearer sees at a pixel of the picture of their view', async () => {
+    const shot = await page.screenshot({ view: 'wearer', width: 480 });
+    const picture = decodePng(shot.data);
+    expect([shot.width, shot.height]).toEqual([picture.width, picture.height]);
+    // The middle of the red cube, as it is seen in the picture.
+    let count = 0,
+      sumX = 0,
+      sumY = 0;
+    for (let y = 0; y < picture.height; y++) {
+      for (let x = 0; x < picture.width; x++) {
+        const i = 4 * (y * picture.width + x);
+        if (isRed(picture.data[i], picture.data[i + 1], picture.data[i + 2])) {
+          count++;
+          sumX += x;
+          sumY += y;
+        }
+      }
+    }
+    expect(count).toBeGreaterThan(100);
+    const pixel = [Math.round(sumX / count), Math.round(sumY / count)];
+    const before = (await page.evaluate('app.selects.length')) as number;
+
+    const result = (await page.command('click', { pixel })) as {
+      events: string[];
+      picture: { width: number; height: number; eye: string };
+      note?: string;
+    };
+    // The command says what the page was sent, and which picture it counted the pixel in.
+    expect(result.events).toEqual(['selectstart', 'select', 'selectend']);
+    expect(result.picture).toEqual({ width: 480, height: picture.height, eye: 'left' });
+    expect(result.note).toBeUndefined();
+
+    // The ray the page was given with its select goes through the cube, which is half a metre
+    // across and a metre and a half away: no coordinates were given, only where it is seen.
+    const selects = (await page.evaluate('app.selects')) as {
+      hand: string;
+      origin: number[];
+      direction: number[];
+    }[];
+    expect(selects).toHaveLength(before + 1);
+    const { hand, origin, direction } = selects[selects.length - 1];
+    expect(hand).toBe('right');
+    const to = [0, 1.6, -1.5].map((v, i) => v - origin[i]);
+    const along = to.reduce((sum, v, i) => sum + v * direction[i], 0);
+    expect(along).toBeGreaterThan(0.5);
+    expect(Math.hypot(...to.map((v, i) => v - along * direction[i]))).toBeLessThan(0.08);
+
+    await expect(page.command('point', { pixel: [480, 10] })).rejects.toThrow(
+      "outside the picture of the wearer's view, which is 480 by",
+    );
+    await page.command('rest_hand', { ready: true });
+  });
+
   it('walks the wearer, and the app sees the head move', async () => {
     const before = (await page.evaluate('app.head')) as number[];
     const result = (await page.command('walk', { right: 0.4 })) as { blocked: boolean };

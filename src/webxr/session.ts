@@ -806,6 +806,12 @@ function fireInputEvent(
   } finally {
     frameState.active = false;
   }
+  try {
+    state.options.onInputSourceEvent?.(type, inputSource.handedness);
+  } catch (error) {
+    // A listener's mistake is not the page's.
+    reportException(error, state.options.onError);
+  }
 }
 
 /** The frame's data with one input replaced by a saved copy: for a source that has just gone. */

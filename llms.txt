@@ -7,9 +7,10 @@ Use it to run or test a WebXR app with no headset: it needs Node 22.12 or newer 
 ```bash
 npm install --save-dev github:jasonbhalla/unworn      # in the project whose page is to be run
 npx unworn open http://localhost:5173/ --enter        # the page under test; clicks its XR button
-npx unworn look --yaw 30                              # degrees, positive turns left
-npx unworn click --target 0,1.3,-1                    # metres, in the page's own reference space
 npx unworn screenshot --out view.png                  # --view wearer | app | outside | page
+npx unworn click --pixel 480,520                      # pull the trigger on what is seen at that pixel of the picture
+npx unworn look --yaw 30                              # degrees, positive turns left
+npx unworn click --target 0,1.3,-1                    # or aim at a point: metres, in the page's WebXR reference space
 npx unworn status                                     # JSON: session, head, hands, timing
 npx unworn close
 npx unworn tools --json                               # every command, with JSON Schema
@@ -18,7 +19,7 @@ npx -y github:jasonbhalla/unworn mcp                  # the same commands as an 
 
 With nothing installed, `npx -y github:jasonbhalla/unworn <command>` runs the same tool. In a checkout of the repository, `npm install` builds it and the command is `node dist/cli.mjs`.
 
-Things to know: simulated time moves only while a command runs (`wait --ms 500` lets an animation play); the same commands give the same run; results are JSON on standard output, and a mistake is a sentence on standard error with exit code 2; errors thrown by the page come back in results as `pageErrors`.
+Things to know: simulated time moves only while a command runs (`wait --ms 500` lets an animation play); the same commands give the same run; results are JSON on standard output, and a mistake is a sentence on standard error with exit code 2; errors thrown by the page come back in results as `pageErrors`. To aim a controller, prefer `--pixel x,y` (a pixel of the screenshot of the wearer's view) to `--target`: a target is in the WebXR reference space, which differs from the app's scene coordinates when the app moves its camera rig. `click` lists the WebXR events the page was given. Two agents on one machine each need their own `--session <name>`.
 
 ## Docs
 

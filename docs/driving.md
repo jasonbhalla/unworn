@@ -43,9 +43,10 @@ With a WebXR page being served somewhere, say at `http://localhost:5173/`:
 
 ```bash
 unworn open http://localhost:5173/ --enter     # open it on a mixed-reality headset; click its XR button
-unworn look --yaw 30                           # turn the head 30° to the left
-unworn click --target 0,1.3,-1                 # point the right controller at a point and pull the trigger
 unworn screenshot --out view.png               # what the wearer sees now
+unworn click --pixel 480,520                   # pull the trigger on what is seen at that pixel of the picture
+unworn look --yaw 30                           # turn the head 30° to the left
+unworn click --target 0,1.3,-1                 # or aim at a point, in the page's coordinates
 unworn status                                  # where the head and hands are, the session, the timing
 unworn close
 ```
@@ -74,13 +75,27 @@ tremor come from a seed, not from chance, and nothing depends on how fast the ma
 of the same commands on the same page give the same poses, the same frames and, on the same
 machine, the same pictures (the test suite checks this). `--seed` changes the run.
 
-**Points are in the page's own coordinates.** A point given to a command, and every position in a
+**A controller is aimed at what is seen.** `point --pixel 385,700` and `click --pixel 385,700` take
+a pixel of the picture `screenshot` gives of the wearer's view, counted from its top left corner.
+The wearer holds the controller out along their line of sight through that pixel, as when aiming
+down a sight, so the controller's ray meets whatever is seen there, at any distance. No coordinates
+are needed, and it does not matter how the app arranges its scene. The pixel is counted in the
+picture as it would be taken now, with the width and the eye of the last one taken (960 wide and
+the left eye if none was): take the picture, read the pixel, click. The result repeats the
+picture's size, to check against the picture the pixel was read from.
+
+**Points are in the page's WebXR coordinates.** A point given to a command, and every position in a
 result, is in the WebXR reference space the page asked for (`local-floor` for three.js, A-Frame and
-Babylon.js by default), so `--target 0,1.3,-1` means what `new Vector3(0, 1.3, -1)` means in the
-app. `--space world` gives a point in the simulated room, and `--space local` or `local-floor`
-names a reference space whatever the page uses. Lengths are metres, angles degrees; positive yaw
-turns left, positive pitch looks up. (A page that moves the wearer with an offset reference space,
-as a teleport does, is not followed: points stay in the space as first asked for.)
+Babylon.js by default): the coordinates in which the page is given the head and the controllers.
+In an app that leaves its camera where WebXR puts it, these are the coordinates of its scene too,
+and `--target 0,1.3,-1` means what `new Vector3(0, 1.3, -1)` means there. An app that puts its
+camera in a group and moves the group (a camera rig, a dolly, a teleport) has scene coordinates
+that differ by the group's position and rotation: take that away from a point of the scene, or aim
+with `--pixel`. A point that turns out to be behind the wearer is pointed at all the same, and the
+result says so in a `note`. `--space world` gives a point in the simulated room, and `--space local`
+or `local-floor` names a reference space whatever the page uses. Lengths are metres, angles
+degrees; positive yaw turns left, positive pitch looks up. (A page that moves the wearer with an
+offset reference space is not followed either: points stay in the space as first asked for.)
 
 **The wearer is a body, not a camera.** The head turns about the neck with limits on how fast, the
 hands hang from shoulders and reach only an arm's length, and walking stops short of walls and
@@ -88,6 +103,10 @@ furniture (`walk` says so with `"blocked": true`). To put the head somewhere, wa
 
 **Errors come to you.** What the page writes to its console as an error, and what it throws, is
 added to the result of whichever command was running (`pageErrors`); `console` returns the log.
+
+**A press says what it sent.** `click`, `press` and `release` list the WebXR events the page was
+given for them (`"events": ["selectstart", "select", "selectend"]`), so a click that changes
+nothing can be told apart from a click that never arrived.
 
 ## The commands
 
@@ -107,15 +126,15 @@ JSON Schema.
 | `walk`               | Walk by a distance (`--forward`, `--right`) or to a point on the floor (`--to x,z`).                                                                                              |
 | `set_height`         | Crouch or stand.                                                                                                                                                                  |
 | `shake_head`         | Shake or nod quickly, and report how well content stayed in place.                                                                                                                |
-| `point`              | Point a controller at a point and keep it there.                                                                                                                                  |
+| `point`              | Aim a controller at what is seen at a pixel of the wearer's view (`--pixel x,y`) or at a point (`--target x,y,z`), and keep it there.                                             |
 | `reach`              | Move a hand to a point, as far as the arm reaches.                                                                                                                                |
 | `rest_hand`          | Lower a hand, or hold it ready in front of the body.                                                                                                                              |
-| `click`              | Press a control and let go; with `--target`, point there first. The trigger is WebXR's `select`.                                                                                  |
+| `click`              | Press a control and let go; with `--pixel` or `--target`, aim there first. The trigger is WebXR's `select`. The result lists the events the page was given.                       |
 | `press`, `release`   | Hold a control down, and let go: for dragging.                                                                                                                                    |
 | `thumbstick`         | Tilt a thumbstick and hold it.                                                                                                                                                    |
 | `set_stages`         | Switch stages of the headset's display path on or off (reprojection, lens correction…).                                                                                           |
 | `set_app_frame_time` | Set how long the app is taken to need for a frame, to see it at a low frame rate.                                                                                                 |
-| `screenshot`         | A picture: `--view wearer` (through the lens), `app` (the frame the page drew), `outside` (the room with the wearer in it) or `page` (the browser window).                        |
+| `screenshot`         | A picture: `--view wearer` (through the lens), `app` (the frame the page drew), `outside` (the simulated room with the wearer in it) or `page` (the browser window).              |
 | `evaluate`           | Run JavaScript in the page and return its value.                                                                                                                                  |
 | `console`            | What the page wrote to its console, and its errors.                                                                                                                               |
 
@@ -124,8 +143,30 @@ A-Frame, Babylon.js and `<model-viewer>` give theirs (not yet checked against th
 then for any button whose words say "enter", "start" or the like with "VR", "AR" or "XR". When it
 finds none, it lists the buttons that are on the page.
 
-`screenshot --view outside` is the one to reach for when it is not clear where things are: it shows
-the room from above, the wearer, where the headset is looking and where the controllers point.
+`screenshot --view outside` shows the simulated room from above, the wearer in it, where the headset
+is looking and where the controllers point. It shows nothing of what the page draws. On a device
+that sees the room (mixed reality, glasses) it tells where the wearer stands among the furniture
+that the app's content is laid over; on a virtual-reality headset the wearer sees none of that
+room, the picture says so in a `note`, and the wearer's view is the picture to go by.
+
+### When a click does nothing
+
+The commonest fault to chase in a WebXR app is a trigger that has no effect. A way to take it
+apart, one command at a time:
+
+```bash
+unworn screenshot --out before.png        # find the thing in the picture: say it is at pixel 385,700
+unworn point --pixel 385,700              # aim there, without pressing
+unworn screenshot --out aimed.png         # the controller's ray, if the app draws one, ends on the thing
+unworn click                              # press: "events" lists what the page was given
+unworn evaluate "app.state"               # what the app made of it (whatever state the page exposes)
+unworn screenshot --out after.png
+```
+
+If `events` has `select` in it and the app did nothing, the page was told and the fault is in what
+it did with the event: most often a ray built from the controller's position in the wrong
+coordinates. If `events` is empty, no session is running or the control is not the one the app
+listens for (`--button squeeze`).
 
 `status` reports, among the rest, `registration`: how far a virtual point pinned to the room is
 shown from its place, as an angle at the eye in arcminutes, over the last second. It is the measure
@@ -140,7 +181,9 @@ hands it one request over a local socket (a file only this user can reach; nothi
 network). `unworn close` ends it, and it ends by itself after half an hour of no use.
 
 - `--session <name>`, before or after any command, keeps several pages apart, each with its own
-  browser. The environment variable `UNWORN_SESSION` sets it for a whole shell.
+  browser. The environment variable `UNWORN_SESSION` sets it for a whole shell. Without it, every
+  command of the same user goes to one session, `default`: two jobs or agents that run side by
+  side on one machine each need a name of their own.
 - `--some-name` is the argument `someName`. A point is three numbers with commas: `--target 0,1.3,-1`.
   `--json '{"yaw": 30}'` gives all the arguments at once.
 - `--headed` on `open` shows the browser window, with the wearer's view over the page, to watch a

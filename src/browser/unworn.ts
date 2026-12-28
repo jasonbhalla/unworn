@@ -19,6 +19,7 @@ import {
   runCommand,
   type CommandDefinition,
   type ControlTarget,
+  type SightLine,
 } from '../control/commands.js';
 
 import { deviceProfiles, type DeviceProfile, type DeviceProfileName } from '../display/profile.js';
@@ -164,6 +165,11 @@ export class Unworn {
   private overlaySize = '';
   /** The kind of reference space the page asked for last: where its own coordinates live. */
   private appSpace: 'local' | 'local-floor' | null = null;
+  /** The `select` and `squeeze` events the page has been given and no command has reported yet. */
+  private readonly inputEvents: { type: string; hand: string }[] = [];
+  /** The size and the eyes of the last picture of the wearer's view: what `pixel` counts in. */
+  private wearerPicture: { width: number; eyes: EyeName[] } = { width: 960, eyes: ['left'] };
+  private lastPicture: { width: number; height: number } | null = null;
   /** False while a command runs a stretch whose frames nobody will look at. */
   private keepPictures = true;
   /** The commands run one after another: each waits here for the one before. */
@@ -229,6 +235,12 @@ export class Unworn {
         if (type === 'local' || type === 'unbounded') this.appSpace = 'local';
         else if (type === 'local-floor' || type === 'bounded-floor') this.appSpace = 'local-floor';
       },
+      // What the page was sent for a press of a control, so that the command that pressed it
+      // can say so.
+      onInputSourceEvent: (type, hand) => {
+        this.inputEvents.push({ type, hand });
+        if (this.inputEvents.length > 256) this.inputEvents.shift();
+      },
     });
     if (this.options.pageTime === 'simulated') this.simulatePageTime();
   }
@@ -279,6 +291,8 @@ export class Unworn {
       headset: this.headset,
       runtime: this.runtime,
       appSpace: () => this.appSpace,
+      sightLine: (pixel) => this.sightLine(pixel),
+      takeInputEvents: () => this.inputEvents.splice(0),
       step: (ms, seen) => this.step(ms, seen),
     };
     const run = this.queue.then(async () => {
@@ -351,6 +365,31 @@ export class Unworn {
     this.runtime.exit();
   }
 
+  /** The size in pixels of the picture `screenshot()` made last, or null before the first. */
+  get pictureSize(): { width: number; height: number } | null {
+    return this.lastPicture;
+  }
+
+  /**
+   * The wearer's line of sight through a pixel of the picture of their view:
+   * the picture `screenshot()` would make now, with the size and the eyes of
+   * the last one made of the wearer's view. Counted from the top left corner.
+   */
+  private sightLine(pixel: readonly [number, number]): SightLine {
+    const view = this.ensureView();
+    const { width, eyes } = this.wearerPicture;
+    const height = Math.round(width / eyes.length / (view.viewAspect(eyes[0]) || 4 / 3));
+    const each = Math.floor(width / eyes.length);
+    const [x, y] = pixel;
+    const index = Math.floor(x / each);
+    const eye = eyes[Math.min(Math.max(index, 0), eyes.length - 1)];
+    const picture = { width, height, eye };
+    if (!(x >= 0 && y >= 0 && y < height && index < eyes.length)) return { picture, line: null };
+    // The middle of the pixel, counted from the bottom as the view's own rectangles are.
+    const rect = { x: index * each, y: 0, width: each, height };
+    return { picture, line: view.viewRay(eye, rect, x + 0.5, height - (y + 0.5)) };
+  }
+
   /**
    * A picture of the headset now, as a data URL: what the wearer sees (the
    * default), the frame the app drew, or the room from outside.
@@ -385,6 +424,8 @@ export class Unworn {
     }
     canvas.width = width;
     canvas.height = height;
+    this.lastPicture = { width, height };
+    if (kind === 'wearer') this.wearerPicture = { width, eyes: [...eyes] };
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
     gl.disable(gl.SCISSOR_TEST);
     gl.viewport(0, 0, width, height);

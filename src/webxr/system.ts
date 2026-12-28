@@ -16,7 +16,7 @@ import {
   toDictionary,
 } from './internal.js';
 import type { ConstructKey } from './internal.js';
-import type { XRImmersiveSessionMode, XRRuntime, XRSessionMode } from './runtime.js';
+import type { XRHandedness, XRImmersiveSessionMode, XRRuntime, XRSessionMode } from './runtime.js';
 import type { XRReferenceSpaceType } from './space.js';
 import {
   XRSession,
@@ -62,6 +62,12 @@ export interface WebXROptions {
    * coordinates the page works in.
    */
   onReferenceSpace?: (type: XRReferenceSpaceType, mode: XRSessionMode) => void;
+  /**
+   * Called after the page has been given a `select` or `squeeze` event, or the start or end of
+   * one, with the event's type and the hand of its input source. Not part of WebXR: it lets a
+   * tool that presses a control say what the page was sent.
+   */
+  onInputSourceEvent?: (type: string, handedness: XRHandedness) => void;
   /**
    * Schedules one frame of an inline session and returns a function that cancels it. Default:
    * `requestAnimationFrame` of the global object the layer is installed on, or a 16 ms timer where
@@ -114,6 +120,7 @@ export function resolveOptions(options: WebXROptions, target: object): ResolvedO
     requireXRCompatible: options.requireXRCompatible === true,
     onError: options.onError,
     onReferenceSpace: options.onReferenceSpace,
+    onInputSourceEvent: options.onInputSourceEvent,
     scheduleInlineFrame:
       options.scheduleInlineFrame ??
       ((callback) => {

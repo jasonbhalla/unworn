@@ -64,6 +64,11 @@ export interface ScreenshotRequest {
 export interface Picture {
   data: Buffer;
   mimeType: 'image/png' | 'image/jpeg';
+  /** The picture's size in pixels, where it is known. */
+  width?: number;
+  height?: number;
+  /** Something the viewer of this picture should know about it. */
+  note?: string;
 }
 
 export class PageError extends Error {
@@ -454,15 +459,33 @@ export class HeadsetPage {
         if (overlay) await this.evaluate('window.unworn.setOverlay(false)').catch(() => undefined);
       }
     }
-    const url = (await this.evaluate(
-      `window.unworn.screenshot(${JSON.stringify({
-        view: request.view ?? 'wearer',
-        eye: request.eye ?? 'left',
-        width: request.width ?? 960,
-        format,
-      })})`,
-    )) as string;
-    return { data: Buffer.from(url.slice(url.indexOf(',') + 1), 'base64'), mimeType };
+    const view = request.view ?? 'wearer';
+    const made = (await this.evaluate(
+      `(() => {
+        const headset = window.unworn;
+        const url = headset.screenshot(${JSON.stringify({
+          view,
+          eye: request.eye ?? 'left',
+          width: request.width ?? 960,
+          format,
+        })});
+        return {
+          url,
+          size: headset.pictureSize,
+          roomUnseen: headset.presenting && headset.headset.profile.seeThrough === 'none',
+        };
+      })()`,
+    )) as { url: string; size: { width: number; height: number } | null; roomUnseen: boolean };
+    return {
+      data: Buffer.from(made.url.slice(made.url.indexOf(',') + 1), 'base64'),
+      mimeType,
+      ...(made.size ?? {}),
+      ...(view === 'outside' && made.roomUnseen
+        ? {
+            note: 'This device shows its wearer nothing of the room: they see only what the page draws, and that is not in this picture. The picture shows where the wearer stands in the simulated room and where the head and the controllers point.',
+          }
+        : {}),
+    };
   }
 
   /** The address the page is at now. */

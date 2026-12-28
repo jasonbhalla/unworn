@@ -29,6 +29,13 @@ versions will follow [Semantic Versioning](https://semver.org/) once there is a 
   20 cm above it: with video passthrough the virtual point is compared with a real surface as the
   video shows it.
 
+### Fixed
+
+- A missing `/favicon.ico`, which the browser asks for by itself, is no longer passed on as an
+  error of the page (`pageErrors`).
+- The command line's help said points are in the `local` reference space; they are in the space
+  the page asked for, as each command's own help says.
+
 ### Added
 
 - Driving the headset from outside the page. One set of commands (`src/control/`: `look`,
@@ -49,6 +56,17 @@ versions will follow [Semantic Versioning](https://semver.org/) once there is a 
   example uses it to hide its blocks behind the room's furniture. A depth texture holds
   depth-buffer values, which is what three.js reads; `depthTexture: 'raw'`
   (`unworn open --depth-texture raw`) gives the texture the module describes. See `docs/webxr.md`.
+- Aiming at what is seen: `point --pixel x,y` and `click --pixel x,y` take a pixel of the picture
+  of the wearer's view. The wearer holds the controller out along their line of sight through it
+  (a new hand action, `aimAlong`), so its ray meets whatever is seen there at any distance, with
+  no coordinates. `screenshot` reports the picture's width and height.
+- `click`, `press` and `release` list the WebXR events the page was given (`events`), from a new
+  option of the WebXR layer, `onInputSourceEvent`.
+- Notes in results where a run is likely to mislead: a `--target` that is behind the wearer, a
+  line of sight the arm cannot reach, and a picture of the room from outside on a device whose
+  wearer sees none of that room. `status` says whether the wearer sees the room
+  (`room.seenByWearer`).
+- A mistyped command is answered with the nearest names.
 - The command line's own options (`--session`, `--out`) may be written before the command:
   `unworn --session two look --yaw 30`.
 - `recognition` for the simulated tracking cameras

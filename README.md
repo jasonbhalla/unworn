@@ -26,6 +26,10 @@ Unworn is being built to put the whole stack in the open:
 
 ## What works today
 
+There are two ways in. To test your own WebXR page on the simulated headset, nothing needs cloning:
+[install the command-line tool](#drive-it-from-a-shell-a-test-or-a-coding-agent) into your project
+and open the page with it. To see the headset itself at work, run the explorer:
+
 ```bash
 git clone https://github.com/jasonbhalla/unworn.git
 cd unworn
@@ -146,9 +150,10 @@ added to the page, and drives the wearer:
 ```bash
 npm install --save-dev github:jasonbhalla/unworn   # not on npm yet: this installs it from here
 npx unworn open http://localhost:5173/ --enter     # your page; clicks its "Enter XR" button
-npx unworn look --yaw 30                           # turn the head
-npx unworn click --target 0,1.3,-1                 # point a controller there and pull the trigger
 npx unworn screenshot --out view.png               # what the wearer sees
+npx unworn click --pixel 480,520                   # pull the trigger on what is seen at that pixel
+npx unworn look --yaw 30                           # turn the head
+npx unworn click --target 0,1.3,-1                 # or aim at a point, in the page's coordinates
 npx unworn status                                  # head, hands, session, timing: as JSON
 npx unworn close
 ```
@@ -168,8 +173,11 @@ npx unworn close
 
 What makes it fit for tests and agents:
 
-- **Points are in the app's own coordinates**, the WebXR reference space the page asked for, so a
-  position can be copied from the app's code and a result compared with it.
+- **Click what you see.** `click --pixel 385,700` takes a pixel of the wearer's picture: the wearer
+  holds the controller out along their line of sight through it, so its ray meets whatever is seen
+  there, at any distance. No coordinates, whatever the app does with its scene.
+- **Or give a point**, in the WebXR reference space the page asked for: the coordinates in which the
+  page gets the head and the controllers, and those of its scene unless it moves its camera rig.
 - **Time moves only while a command runs**, and everything random comes from a seed: the same
   commands give the same poses and the same frames however fast the machine is, and on one machine
   the same pictures.
@@ -177,7 +185,8 @@ What makes it fit for tests and agents:
   and walking stops at the furniture. The app is woken for every frame of the display with a
   predicted pose, as on a device.
 - **It answers in sentences.** A wrong argument, a missing button or an error thrown by the page
-  comes back saying what happened and what to change.
+  comes back saying what happened and what to change, and a click lists the WebXR events the page
+  was given for it.
 - **Pictures from three places**: through the lens, the app's own frame, and the room from outside.
 
 It needs Node 22.12 or newer and Chrome, Chromium or Edge; it downloads nothing and has no

@@ -343,6 +343,36 @@ describe('select and squeeze events', () => {
     expect(log.length).toBe(3);
   });
 
+  it('tell a listener what the page was sent, after the page has had it', async () => {
+    const runtime = new FakeRuntime();
+    const order: string[] = [];
+    const { session, errors } = await startSession(runtime, 'immersive-vr', undefined, {
+      onInputSourceEvent: (type, hand) => {
+        order.push(`sent ${type}:${hand}`);
+        if (type === 'select') throw new Error('a listener that fails');
+      },
+    });
+    for (const type of ['selectstart', 'select', 'selectend']) {
+      session.addEventListener(type, () => order.push(`page ${type}`));
+    }
+    runtime.inputs = [fakeController('L', 'left')];
+    runtime.frame();
+    runtime.inputs = [fakeController('L', 'left', { selecting: true })];
+    runtime.frame();
+    runtime.inputs = [fakeController('L', 'left')];
+    runtime.frame();
+    expect(order).toEqual([
+      'page selectstart',
+      'sent selectstart:left',
+      'page select',
+      'sent select:left',
+      'page selectend',
+      'sent selectend:left',
+    ]);
+    // A listener that throws does not stop the events that follow.
+    expect(errors.map((error) => (error as Error).message)).toEqual(['a listener that fails']);
+  });
+
   it('fire squeezestart, squeeze and squeezeend the same way, independently of select', async () => {
     const { runtime, log } = await setUp();
     runtime.inputs = [fakeController('R', 'right', { squeezing: true })];

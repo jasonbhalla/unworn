@@ -10,10 +10,12 @@
  *
  * Lengths are metres and angles are degrees. A point is given in a `space`.
  * The default, `"app"`, is the WebXR reference space the page itself asked
- * for, so that a point can be copied from the app's own code and a position
- * in a result means what it means there. `"local"` and `"local-floor"` are
- * those reference spaces whatever the page uses, and `"world"` is the
- * simulated room.
+ * for: the coordinates in which the page is given the head and the
+ * controllers. (They are the coordinates of the app's scene too, unless the
+ * app moves its camera rig within the scene.) `"local"` and `"local-floor"`
+ * are those reference spaces whatever the page uses, and `"world"` is the
+ * simulated room. A controller can also be aimed with no coordinates at all,
+ * through a pixel of the picture of the wearer's view.
  *
  * A command that moves something returns when the motion is over: it lets
  * simulated time run for as long as that takes, as a person would take a
@@ -38,6 +40,18 @@ export interface ControlTarget {
    */
   appSpace?: () => 'local' | 'local-floor' | null;
   /**
+   * The wearer's line of sight through a pixel of the picture of their view,
+   * in the room: the picture as `screenshot` would give it now, with the size
+   * and the eye of the last one taken. `pixel` counts from the picture's top
+   * left corner. `line` is null for a pixel outside the picture.
+   */
+  sightLine?: (pixel: readonly [number, number]) => SightLine;
+  /**
+   * The `select` and `squeeze` events the page has been given since this was
+   * last called, oldest first.
+   */
+  takeInputEvents?: () => { type: string; hand: string }[];
+  /**
    * Let `ms` of simulated time pass. In a page this also lets the page's own
    * work run in between; it may therefore take real time.
    *
@@ -47,6 +61,14 @@ export interface ControlTarget {
    * each frame's picture while `seen` is false.
    */
   step(ms: number, seen: boolean): Promise<void> | void;
+}
+
+/** What `ControlTarget.sightLine` answers. */
+export interface SightLine {
+  /** The picture the pixel is counted in. */
+  picture: { width: number; height: number; eye: 'left' | 'right' };
+  /** Where the eye is and the way it looks through the pixel, in the room. */
+  line: { origin: ArrayLike<number>; direction: ArrayLike<number> } | null;
 }
 
 export class CommandError extends Error {
@@ -76,9 +98,13 @@ const LOOK_SPEED = 120;
 const SETTLE_LIMIT_MS = 30_000;
 
 const spaceParam = s.choice(
-  'The space the point is given in. "app": the WebXR reference space the page itself uses, so the point means what it means in the app\'s code (the simulated room if no session is running). "local", "local-floor": those reference spaces, whatever the page uses. "world": the simulated room.',
+  'The space the point is given in. "app": the WebXR reference space the page itself uses, in which it is given the head and the controllers (the simulated room if no session is running). These are the coordinates of the app\'s scene too, unless the app moves its camera rig. "local", "local-floor": those reference spaces, whatever the page uses. "world": the simulated room.',
   SPACES,
   'app',
+);
+const pixelParam = s.numbers(
+  'A pixel of the picture of the wearer\'s view: [x, y] from its top left corner, in the picture "screenshot" gives now (960 wide and the left eye, unless the last one taken was asked for otherwise). The controller is held out along the line of sight through that pixel, so its ray meets what is seen there, however far away it is. No coordinates are needed.',
+  2,
 );
 const handParam = s.choice('Which hand.', HANDS, 'right');
 const buttonParam = s.choice(
@@ -260,6 +286,9 @@ export function status(t: ControlTarget) {
     stages: { ...h.switches },
     room: {
       name: h.world.name,
+      // False on a device that shows the wearer nothing of the room they stand in (virtual
+      // reality): the room then only decides where they can walk, and is not the app's scene.
+      seenByWearer: h.profile.seeThrough !== 'none',
       // Named places in the room, in the same space as the head and the hands above.
       anchors: Object.fromEntries(
         Object.entries(h.world.anchors).map(([name, p]) => [
@@ -273,6 +302,105 @@ export function status(t: ControlTarget) {
 
 function moved(t: ControlTarget, elapsedMs: number) {
   return { elapsedMs, head: headState(t) };
+}
+
+/** How far round from the way the wearer faces a point is, degrees, ignoring height. */
+function bearing(t: ControlTarget, world: ArrayLike<number>): number {
+  const head = t.headset.wearer.kinematics.worldFromHead;
+  const forward = quat.rotate(head.q, [0, 0, -1]);
+  const dx = world[0] - head.p[0],
+    dz = world[2] - head.p[2];
+  const across = Math.hypot(dx, dz) * Math.hypot(forward[0], forward[2]);
+  if (across < 1e-6) return 0;
+  const cos = (dx * forward[0] + dz * forward[2]) / across;
+  return Math.acos(Math.min(1, Math.max(-1, cos))) / DEG;
+}
+
+interface Aimed {
+  /** What to say with the result about how the controller was aimed. */
+  report: Record<string, unknown>;
+  /** Run after the motion is over: adds what can only be known then. */
+  after(hand: Handedness): void;
+}
+
+/**
+ * Aim a controller as `point` and `click` are asked to: at a point given in
+ * coordinates, or along the wearer's line of sight through a pixel of the
+ * picture of their view. Null if neither was given.
+ */
+function aim(t: ControlTarget, hand: Handedness, p: Record<string, unknown>): Aimed | null {
+  const hands = t.headset.hands;
+  if (p.target !== undefined && p.pixel !== undefined) {
+    throw new CommandError('Give "target" or "pixel", not both.');
+  }
+  if (p.pixel !== undefined) {
+    if (!t.sightLine) {
+      throw new CommandError(
+        '"pixel" needs the picture of the wearer\'s view, which only a page in a browser has.',
+      );
+    }
+    const [x, y] = p.pixel as number[];
+    const { picture, line } = t.sightLine([x, y]);
+    if (!line) {
+      throw new CommandError(
+        `The pixel ${x},${y} is outside the picture of the wearer's view, which is ${picture.width} by ${picture.height} (as "screenshot" gives it).`,
+      );
+    }
+    const origin = v3.clone(line.origin);
+    const direction = v3.normalize(line.direction);
+    hands.enqueue(hand, { type: 'aimAlong', origin, direction });
+    // The picture the pixel was counted in: to check against the one the pixel was read from.
+    const report: Record<string, unknown> = { pixel: [x, y], picture };
+    return {
+      report,
+      after(which) {
+        // How far the controller's ray is from the line it was to lie on.
+        const ray = hands.state(which).worldFromRay;
+        const from = v3.sub(ray.p, origin);
+        const off = v3.length(v3.addScaled(from, direction, -v3.dot(from, direction)));
+        const cos = v3.dot(quat.rotate(ray.q, [0, 0, -1]), direction);
+        const turned = Math.acos(Math.min(1, Math.max(-1, cos))) / DEG;
+        if (off > 0.03 || turned > 2) {
+          report.note = `The arm could not bring the controller onto this line of sight: its ray starts ${round(off * 1000, 0)} mm from the line and points ${round(turned, 1)}° away from it. Turn the wearer toward what is to be clicked, or use the other hand.`;
+        }
+      },
+    };
+  }
+  if (p.target !== undefined) {
+    const world = toWorld(t, p.target, p.space);
+    hands.enqueue(hand, { type: 'pointAt', target: world });
+    const report: Record<string, unknown> = {};
+    const around = bearing(t, world);
+    if (around > 110) {
+      report.note = `The target is behind the wearer, ${round(around, 0)}° round from the way they face. If that is not meant: the point was read in the "${appSpace(t)}" space, the coordinates in which the page is given the head and the controllers. An app that moves its camera rig within its scene has other coordinates there. Aim with "pixel" to need none.`;
+    }
+    return { report, after() {} };
+  }
+  return null;
+}
+
+/** What the page was given for the controls a command pressed and let go. */
+function sent(t: ControlTarget, hand: Handedness): Record<string, unknown> {
+  const events = t.takeInputEvents?.();
+  if (!events) return {};
+  if (!t.runtime?.sessionMode) {
+    return { events: [], note: 'No XR session is running: the page was sent no events.' };
+  }
+  return { events: events.filter((e) => e.hand === hand).map((e) => e.type) };
+}
+
+/** One result out of several parts: their notes become one. */
+function merge(...parts: Record<string, unknown>[]): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  const notes: string[] = [];
+  for (const part of parts) {
+    for (const [key, value] of Object.entries(part)) {
+      if (key === 'note') notes.push(value as string);
+      else out[key] = value;
+    }
+  }
+  if (notes.length) out.note = notes.join(' ');
+  return out;
 }
 
 const stageProperties = Object.fromEntries(
@@ -485,19 +613,22 @@ export const commands: readonly CommandDefinition[] = [
     name: 'point',
     summary: 'Point a controller at a point, and keep it there.',
     details:
-      "The controller's ray (the WebXR target ray) is aimed at the point; the hand moves as an arm would.",
-    params: s.object(
-      {
-        hand: handParam,
-        target: s.numbers('The point to aim at: [x, y, z] in metres.', 3),
-        space: spaceParam,
-      },
-      ['target'],
-    ),
+      'The controller\'s ray (the WebXR target ray) is aimed at "target", a point in coordinates, or through "pixel", a pixel of the picture of the wearer\'s view; the hand moves as an arm would. A "screenshot" afterwards shows where the ray goes, before a "click".',
+    params: s.object({
+      hand: handParam,
+      target: s.numbers('The point to aim at: [x, y, z] in metres.', 3),
+      space: spaceParam,
+      pixel: pixelParam,
+    }),
     async run(t, p) {
       const hand = ((p.hand as string | undefined) ?? 'right') as Handedness;
-      t.headset.hands.enqueue(hand, { type: 'pointAt', target: toWorld(t, p.target, p.space) });
-      return { elapsedMs: await settle(t), hand: handState(t, hand) };
+      const aimed = aim(t, hand, p);
+      if (!aimed) {
+        throw new CommandError('Give "target", a point, or "pixel", a pixel of the view.');
+      }
+      const elapsedMs = await settle(t);
+      aimed.after(hand);
+      return merge({ elapsedMs, hand: handState(t, hand) }, aimed.report);
     },
   },
   {
@@ -536,12 +667,13 @@ export const commands: readonly CommandDefinition[] = [
     name: 'click',
     summary: 'Press a control of a controller and let go.',
     details:
-      'With the trigger this is a WebXR "select": the page gets selectstart, select and selectend. With a target, the controller is pointed at it first.',
+      'With the trigger this is a WebXR "select": the page gets selectstart, select and selectend, and "events" in the result lists what it was given. With "target" or "pixel", the controller is aimed first, as "point" does.',
     params: s.object({
       hand: handParam,
       button: buttonParam,
       target: s.numbers('A point to aim at before pressing: [x, y, z] in metres.', 3),
       space: spaceParam,
+      pixel: pixelParam,
       holdMs: s.number('How long the control is held.', {
         minimum: 20,
         maximum: 10_000,
@@ -550,16 +682,16 @@ export const commands: readonly CommandDefinition[] = [
     }),
     async run(t, p) {
       const hand = ((p.hand as string | undefined) ?? 'right') as Handedness;
-      const hands = t.headset.hands;
-      if (p.target !== undefined) {
-        hands.enqueue(hand, { type: 'pointAt', target: toWorld(t, p.target, p.space) });
-      }
-      hands.enqueue(hand, {
+      const aimed = aim(t, hand, p);
+      t.takeInputEvents?.();
+      t.headset.hands.enqueue(hand, {
         type: 'click',
         button: ((p.button as string | undefined) ?? 'trigger') as ControllerButton,
         holdSeconds: ((p.holdMs as number | undefined) ?? 120) / 1000,
       });
-      return { elapsedMs: await settle(t), hand: handState(t, hand) };
+      const elapsedMs = await settle(t);
+      aimed?.after(hand);
+      return merge({ elapsedMs, hand: handState(t, hand) }, sent(t, hand), aimed?.report ?? {});
     },
   },
   {
@@ -574,12 +706,13 @@ export const commands: readonly CommandDefinition[] = [
     }),
     async run(t, p) {
       const hand = ((p.hand as string | undefined) ?? 'right') as Handedness;
+      t.takeInputEvents?.();
       t.headset.hands.enqueue(hand, {
         type: 'press',
         button: ((p.button as string | undefined) ?? 'trigger') as ControllerButton,
         value: (p.value as number | undefined) ?? 1,
       });
-      return { elapsedMs: await settle(t), hand: handState(t, hand) };
+      return merge({ elapsedMs: await settle(t), hand: handState(t, hand) }, sent(t, hand));
     },
   },
   {
@@ -588,11 +721,12 @@ export const commands: readonly CommandDefinition[] = [
     params: s.object({ hand: handParam, button: buttonParam }),
     async run(t, p) {
       const hand = ((p.hand as string | undefined) ?? 'right') as Handedness;
+      t.takeInputEvents?.();
       t.headset.hands.enqueue(hand, {
         type: 'release',
         button: ((p.button as string | undefined) ?? 'trigger') as ControllerButton,
       });
-      return { elapsedMs: await settle(t), hand: handState(t, hand) };
+      return merge({ elapsedMs: await settle(t), hand: handState(t, hand) }, sent(t, hand));
     },
   },
   {

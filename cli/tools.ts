@@ -172,7 +172,7 @@ const browserTools: ToolSpec[] = [
     name: 'screenshot',
     title: 'Take a picture',
     description:
-      'A picture of the headset now. view "wearer" (the default) is what the wearer sees through the lens: the app\'s frame after the headset has reprojected it, laid it over the camera video and corrected it for the lens. "app" is the frame the page drew, untouched. "outside" is the room from outside, with the wearer and the controllers in it: use it to see where things are. "page" is the browser window.',
+      'A picture of the headset now. view "wearer" (the default) is what the wearer sees through the lens: the app\'s frame after the headset has reprojected it, laid it over the camera video and corrected it for the lens. A pixel of it can be given to "point" and "click" to aim a controller at what is seen there. "app" is the frame the page drew, untouched. "outside" is the simulated room from outside, with the wearer and the controllers in it: it shows where the wearer stands and which way they face and point, and nothing of what the page draws. "page" is the browser window.',
     inputSchema: withPage(
       s.object({
         view: s.choice('What to show.', ['wearer', 'app', 'outside', 'page'], 'wearer'),
@@ -241,7 +241,8 @@ const specByName = new Map(toolSpecs.map((spec) => [spec.name, spec]));
 export const GUIDE = [
   'Unworn is an AR/VR headset simulated in software. These tools open a web page in headless Chrome with that headset as its WebXR device, so a WebXR app can be run, driven and looked at with no hardware.',
   'A typical run: "open" the page, "enter_xr", then "look", "walk", "point", "click" as the wearer would, "screenshot" to see the result and "status" to read it as numbers, and "close" at the end.',
-  'Lengths are metres and angles are degrees. Points are given in the page\'s own WebXR "local" reference space unless "space" says otherwise: −Z is the way the wearer faced when the session began, +Y is up, +X is to the right. "local-floor" is the same with its origin on the floor.',
+  'To aim a controller at something the wearer sees, give "point" or "click" a pixel of the "screenshot" of their view: no coordinates are needed.',
+  'Lengths are metres and angles are degrees. Points are given in the WebXR reference space the page itself asked for (usually "local-floor": the origin on the floor where the wearer stood when the session began, −Z the way they faced, +Y up, +X to the right) unless "space" says otherwise. These are the coordinates in which the page is given the head and the controllers; an app that moves its camera rig within its scene has other coordinates there.',
   'Simulated time moves only while a tool runs: a tool that moves the head or a hand returns when the motion is over, and "wait" lets time pass. The same tools in the same order give the same frames.',
 ].join('\n');
 
@@ -370,6 +371,10 @@ export class Toolbox {
             view: a.view ?? 'wearer',
             mimeType: picture.mimeType,
             bytes: picture.data.length,
+            ...(picture.width && picture.height
+              ? { width: picture.width, height: picture.height }
+              : {}),
+            ...(picture.note ? { note: picture.note } : {}),
           },
           pictures: [picture],
         };

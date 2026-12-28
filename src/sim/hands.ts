@@ -53,6 +53,12 @@ export type HandAction =
   | { type: 'pointAt'; target: Vec3Like; seconds?: number }
   /** Bring the palm to a point in the world, as far as the arm reaches. */
   | { type: 'reachTo'; target: Vec3Like; seconds?: number }
+  /**
+   * Lay the controller's ray along a line in the world, and keep it there: the controller is held
+   * out on the line, pointing the way the line goes, as when aiming down a sight. With the line of
+   * sight of an eye, the ray then meets whatever that eye sees along it, however far away.
+   */
+  | { type: 'aimAlong'; origin: Vec3Like; direction: Vec3Like; seconds?: number }
   /** Push a control and hold it (`value` 1 if not given). */
   | { type: 'press'; button: ControllerButton; value?: number }
   | { type: 'release'; button: ControllerButton }
@@ -101,12 +107,15 @@ const HISTORY = 128;
 const BUTTON_TRAVEL_S = 0.05;
 /** Natural frequency of the spring with which a hand follows a target moved while it points, rad/s. */
 const FOLLOW_RATE = 25;
+/** How far along a line the controller is held when its ray is laid on it, m, if the arm allows. */
+const SIGHT_DISTANCE = 0.4;
 
 type Aim =
   | { kind: 'rest' }
   | { kind: 'ready' }
   | { kind: 'point'; target: Vec3Like; follow: Vec3Like | null; velocity: [number, number, number] }
-  | { kind: 'reach'; target: Vec3Like };
+  | { kind: 'reach'; target: Vec3Like }
+  | { kind: 'along'; origin: Vec3Like; direction: Vec3Like };
 
 interface Sine {
   amplitude: number;
@@ -235,6 +244,31 @@ class Hand {
     const ready: [number, number, number] = [side * 0.2, h - 0.42, -0.3];
     if (aim.kind === 'ready') return pose.pose(ready, quat.fromYawPitchRoll(0, -0.15, 0));
 
+    if (aim.kind === 'along') {
+      const torso = this.worldFromTorso();
+      const start = pose.inverseTransformPoint(torso, aim.origin);
+      const along = quat.rotateInverse(torso.q, aim.direction);
+      const { yaw, pitch } = gazeAngles([0, 0, 0], along);
+      const q = quat.fromYawPitchRoll(yaw, pitch, 0);
+      // The ray's origin goes to `start + s along`. The palm is behind and below it, and has to
+      // stay within the arm's length of the shoulder: that bounds s.
+      const grip = quat.rotate(q, this.config.rayFromGrip.p);
+      const shoulder = shoulderInTorso(this.name, h);
+      const fromShoulder = v3.sub(v3.add(start, grip), shoulder);
+      const nearest = -v3.dot(fromShoulder, along);
+      const miss2 = v3.dot(fromShoulder, fromShoulder) - nearest * nearest;
+      const reach = this.config.armLength;
+      if (miss2 > reach * reach) {
+        // The line passes out of reach: the arm stretches toward it, pointing the way it goes.
+        const toLine = v3.addScaled(fromShoulder, along, nearest);
+        const palm = v3.addScaled(shoulder, toLine, reach / Math.sqrt(miss2));
+        return pose.pose(v3.sub(palm, grip), q);
+      }
+      const half = Math.sqrt(reach * reach - miss2);
+      const s = Math.min(nearest + half, Math.max(nearest - half, SIGHT_DISTANCE));
+      return pose.pose(v3.addScaled(start, along, s), q);
+    }
+
     const target = pose.inverseTransformPoint(this.worldFromTorso(), aim.target);
     if (aim.kind === 'point') {
       // The hand leans a little toward what it points at.
@@ -286,6 +320,15 @@ class Hand {
         );
       case 'reachTo':
         return this.startMove({ kind: 'reach', target: v3.clone(action.target) }, action.seconds);
+      case 'aimAlong':
+        return this.startMove(
+          {
+            kind: 'along',
+            origin: v3.clone(action.origin),
+            direction: v3.normalize(action.direction),
+          },
+          action.seconds,
+        );
       case 'press':
         this.buttonTargets[action.button] = Math.min(1, Math.max(0, action.value ?? 1));
         this.hold = BUTTON_TRAVEL_S;

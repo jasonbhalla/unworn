@@ -14,6 +14,7 @@ import type {
   RuntimeFrame,
   RuntimeInput,
   RuntimeView,
+  XRHandedness,
   XRRuntime,
   XRSessionMode,
   XRVisibilityState,
@@ -31,6 +32,7 @@ export interface ResolvedOptions {
   requireXRCompatible: boolean;
   onError: ((error: unknown) => void) | undefined;
   onReferenceSpace: ((type: XRReferenceSpaceType, mode: XRSessionMode) => void) | undefined;
+  onInputSourceEvent: ((type: string, handedness: XRHandedness) => void) | undefined;
   scheduleInlineFrame: (callback: (time: number) => void) => () => void;
 }
 

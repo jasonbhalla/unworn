@@ -12,9 +12,10 @@ needs Node 22.12 or newer and Chrome, Chromium or Edge; nothing is downloaded.
 ```bash
 npm install                                               # in this repository: builds dist/cli.mjs
 node dist/cli.mjs open http://localhost:5173/ --enter     # the page under test; clicks its XR button
-node dist/cli.mjs look --yaw 30                           # degrees; positive turns left
-node dist/cli.mjs click --target 0,1.3,-1                 # metres, in the page's own reference space
 node dist/cli.mjs screenshot --out view.png               # --view wearer | app | outside | page
+node dist/cli.mjs click --pixel 480,520                   # pull the trigger on what is seen at that pixel of the picture
+node dist/cli.mjs look --yaw 30                           # degrees; positive turns left
+node dist/cli.mjs click --target 0,1.3,-1                 # or aim at a point: metres, in the page's WebXR reference space
 node dist/cli.mjs status                                  # JSON: session, head, hands, timing
 node dist/cli.mjs close
 ```
@@ -28,8 +29,15 @@ node dist/cli.mjs close
 - Simulated time moves only while a command runs. Use `wait --ms 500` to let an animation play.
 - Results are JSON on standard output. A mistake is a sentence on standard error with exit code 2;
   errors thrown by the page come back in the result as `pageErrors`.
-- When it is unclear where things are, `screenshot --view outside` shows the room, the wearer and
-  the controllers from above.
+- To aim a controller at something, prefer `--pixel x,y` (a pixel of the picture `screenshot`
+  gives of the wearer's view) to `--target`: it needs no coordinates. A `--target` is in the WebXR
+  reference space, which is not the app's scene when the app moves its camera rig.
+- `click` lists the WebXR events the page was given (`events`). `point`, then `screenshot`, then
+  `click` shows the aim before the press.
+- Two agents on one machine each need their own `--session <name>` (or `UNWORN_SESSION`), or they
+  share one browser.
+- `screenshot --view outside` shows the simulated room, the wearer and the controllers from above,
+  and nothing of what the page draws.
 
 [docs/driving.md](docs/driving.md) is the full guide.
 

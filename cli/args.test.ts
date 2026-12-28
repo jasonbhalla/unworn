@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { s } from '../src/control/schema.js';
-import { commandFirst, describeOptions, parseArguments, UsageError } from './args.js';
+import { commandFirst, describeOptions, nearest, parseArguments, UsageError } from './args.js';
 
 const schema = s.object(
   {
@@ -116,5 +116,17 @@ describe('parseArguments', () => {
     expect(text).toContain('--target <n,n,n>');
     expect(text).toContain('--hold-ms <number>');
     expect(text).toContain('Default: right.');
+  });
+
+  it('finds the names a mistyped word is nearest to', () => {
+    const names = ['open', 'close', 'click', 'look', 'look_at', 'walk', 'screenshot', 'status'];
+    expect(nearest('clik', names)).toEqual(['click']);
+    expect(nearest('look-at', names)).toEqual(['look_at']);
+    expect(nearest('lok', names)).toEqual(['look']);
+    expect(nearest('screen', names)).toEqual(['screenshot']);
+    expect(nearest('Status', names)).toEqual(['status']);
+    // Nothing near: no guess.
+    expect(nearest('teleport', names)).toEqual([]);
+    expect(nearest('x', names)).toEqual([]);
   });
 });

@@ -54,6 +54,37 @@ function parseValue(schema: Schema, text: string, name: string): unknown {
  * `unworn --session two look --yaw 30`; this moves them behind it, where
  * `parseArguments` reads them.
  */
+/**
+ * The names nearest to a word that is not one of them: those it could be a slip of the fingers
+ * for (a letter or two wrong, or only its beginning typed). Empty if none is near.
+ */
+export function nearest(word: string, names: readonly string[]): string[] {
+  const typed = word.toLowerCase().replace(/-/g, '_');
+  const distance = (a: string, b: string): number => {
+    let row = Array.from({ length: b.length + 1 }, (_, j) => j);
+    for (let i = 1; i <= a.length; i++) {
+      const next = [i];
+      for (let j = 1; j <= b.length; j++) {
+        next[j] = Math.min(
+          next[j - 1] + 1,
+          row[j] + 1,
+          row[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1),
+        );
+      }
+      row = next;
+    }
+    return row[b.length];
+  };
+  const scored = names
+    .map((name) => ({
+      name,
+      score: typed.length >= 2 && name.startsWith(typed) ? 0.5 : distance(typed, name),
+    }))
+    .filter(({ name, score }) => score <= Math.max(1, Math.floor(name.length / 3)))
+    .sort((a, b) => a.score - b.score);
+  return scored.slice(0, 3).map(({ name }) => name);
+}
+
 export function commandFirst(words: readonly string[], own: readonly string[]): string[] {
   const moved: string[] = [];
   let i = 0;
