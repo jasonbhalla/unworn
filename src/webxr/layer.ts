@@ -4,7 +4,8 @@
  * A real device hands the page a framebuffer of its own. The emulated one cannot, so the layer
  * uses the page's own canvas instead: `framebuffer` is `null`, which in WebGL means the canvas's
  * drawing buffer, and for an immersive session the canvas is resized to hold every view side by
- * side. The session puts the canvas's size back when it ends.
+ * side. The session puts the canvas's size back when it ends. As a device's framebuffer would be,
+ * the drawing buffer is cleared before each animation frame of an immersive session.
  */
 
 import {
@@ -53,6 +54,53 @@ export interface XRWebGLContextLike {
   getContextAttributes?(): { antialias?: boolean; xrCompatible?: boolean } | null;
 }
 
+// WebGL constants, by the names the WebGL 1 and 2 specifications give them. Each is typed by its
+// declaration in TypeScript's DOM library, so that a wrong number does not compile.
+type GL = WebGL2RenderingContext;
+const FRAMEBUFFER: GL['FRAMEBUFFER'] = 0x8d40;
+const DRAW_FRAMEBUFFER: GL['DRAW_FRAMEBUFFER'] = 0x8ca9;
+const FRAMEBUFFER_BINDING: GL['FRAMEBUFFER_BINDING'] = 0x8ca6;
+const SCISSOR_TEST: GL['SCISSOR_TEST'] = 0x0c11;
+const RASTERIZER_DISCARD: GL['RASTERIZER_DISCARD'] = 0x8c89;
+const COLOR_CLEAR_VALUE: GL['COLOR_CLEAR_VALUE'] = 0x0c22;
+const DEPTH_CLEAR_VALUE: GL['DEPTH_CLEAR_VALUE'] = 0x0b73;
+const STENCIL_CLEAR_VALUE: GL['STENCIL_CLEAR_VALUE'] = 0x0b91;
+const COLOR_WRITEMASK: GL['COLOR_WRITEMASK'] = 0x0c23;
+const DEPTH_WRITEMASK: GL['DEPTH_WRITEMASK'] = 0x0b72;
+const STENCIL_WRITEMASK: GL['STENCIL_WRITEMASK'] = 0x0b98;
+const STENCIL_BACK_WRITEMASK: GL['STENCIL_BACK_WRITEMASK'] = 0x8ca5;
+const COLOR_BUFFER_BIT: GL['COLOR_BUFFER_BIT'] = 0x4000;
+const DEPTH_BUFFER_BIT: GL['DEPTH_BUFFER_BIT'] = 0x0100;
+const STENCIL_BUFFER_BIT: GL['STENCIL_BUFFER_BIT'] = 0x0400;
+const FRONT: GL['FRONT'] = 0x0404;
+const BACK: GL['BACK'] = 0x0405;
+
+/** The stencil bits a WebGL drawing buffer can have: at most eight. */
+const STENCIL_BITS = 0xff;
+
+/** The WebGL calls it takes to clear a drawing buffer and put the context back as it was. */
+interface ClearGL {
+  isContextLost?(): boolean;
+  getParameter(name: number): unknown;
+  isEnabled(capability: number): boolean;
+  enable(capability: number): void;
+  disable(capability: number): void;
+  bindFramebuffer(target: number, framebuffer: unknown): void;
+  clearColor(red: number, green: number, blue: number, alpha: number): void;
+  clearDepth(depth: number): void;
+  clearStencil(stencil: number): void;
+  colorMask(red: boolean, green: boolean, blue: boolean, alpha: boolean): void;
+  depthMask(flag: boolean): void;
+  stencilMask(mask: number): void;
+  stencilMaskSeparate(face: number, mask: number): void;
+  clear(bits: number): void;
+}
+
+/** Whether a context is a WebGL 2 one, told by a call that only WebGL 2 has. */
+export function isWebGL2(context: object): boolean {
+  return typeof (context as { texImage3D?: unknown }).texImage3D === 'function';
+}
+
 /** Smallest and largest framebuffer scale factor accepted; requests outside are clamped. */
 const MIN_FRAMEBUFFER_SCALE = 0.05;
 const MAX_FRAMEBUFFER_SCALE = 4;
@@ -92,7 +140,8 @@ interface WebGLLayerState {
   viewports: (XRViewport | undefined)[];
 }
 
-function sessionStateOf(value: unknown): SessionState | null {
+/** The state of an `XRSession`, or null when `value` is not one. */
+export function sessionStateOf(value: unknown): SessionState | null {
   if (typeof value !== 'object' || value === null) return null;
   const state = (value as { [STATE]?: SessionState })[STATE];
   return state !== undefined && state.session === value ? state : null;
@@ -254,6 +303,81 @@ export class XRWebGLLayer extends XRLayer {
   }
 }
 defineInterface(XRWebGLLayer, 'XRWebGLLayer');
+
+/**
+ * WebXR Device API, "XRWebGLLayer": the buffers of an opaque framebuffer are cleared before each
+ * XR animation frame, whatever the context's `preserveDrawingBuffer`: colour to transparent black,
+ * depth to 1, stencil to 0. Here the framebuffer is the canvas's drawing buffer, so that is what
+ * is cleared. Renderers count on it: one that hides virtual things behind real ones may draw the
+ * real depth first and never clear.
+ *
+ * A clear is limited by the scissor rectangle, the write masks and (in WebGL 2) rasterizer
+ * discard, and goes to whatever framebuffer is bound. All of that is set aside for the clear and
+ * put back, with the clear values, exactly as it was. A stand-in context without `clear` is left
+ * alone, as is a lost context and the canvas of an inline session.
+ */
+export function clearLayerFramebuffer(layer: XRWebGLLayer): void {
+  const state = layer[STATE];
+  if (!state.compositionEnabled) return;
+  const gl = state.context as unknown as ClearGL;
+  if (typeof gl.clear !== 'function' || typeof gl.getParameter !== 'function') return;
+  if (gl.isContextLost?.() === true) return;
+
+  const undo: (() => void)[] = [];
+  const webgl2 = isWebGL2(gl);
+  const target = webgl2 ? DRAW_FRAMEBUFFER : FRAMEBUFFER;
+  // In WebGL 2 this name gives the framebuffer that is drawn to.
+  const framebuffer = gl.getParameter(FRAMEBUFFER_BINDING) ?? null;
+  if (framebuffer !== null) {
+    gl.bindFramebuffer(target, null);
+    undo.push(() => gl.bindFramebuffer(target, framebuffer));
+  }
+  for (const capability of webgl2 ? [SCISSOR_TEST, RASTERIZER_DISCARD] : [SCISSOR_TEST]) {
+    if (gl.isEnabled(capability)) {
+      gl.disable(capability);
+      undo.push(() => gl.enable(capability));
+    }
+  }
+  const colorMask = gl.getParameter(COLOR_WRITEMASK) as ArrayLike<boolean>;
+  if (!(colorMask[0] && colorMask[1] && colorMask[2] && colorMask[3])) {
+    gl.colorMask(true, true, true, true);
+    undo.push(() => gl.colorMask(colorMask[0], colorMask[1], colorMask[2], colorMask[3]));
+  }
+  if (gl.getParameter(DEPTH_WRITEMASK) !== true) {
+    gl.depthMask(true);
+    undo.push(() => gl.depthMask(false));
+  }
+  const stencilFront = gl.getParameter(STENCIL_WRITEMASK) as number;
+  const stencilBack = gl.getParameter(STENCIL_BACK_WRITEMASK) as number;
+  if ((stencilFront & STENCIL_BITS) !== STENCIL_BITS) {
+    gl.stencilMaskSeparate(FRONT, STENCIL_BITS);
+    undo.push(() => gl.stencilMaskSeparate(FRONT, stencilFront));
+  }
+  if ((stencilBack & STENCIL_BITS) !== STENCIL_BITS) {
+    gl.stencilMaskSeparate(BACK, STENCIL_BITS);
+    undo.push(() => gl.stencilMaskSeparate(BACK, stencilBack));
+  }
+  const color = gl.getParameter(COLOR_CLEAR_VALUE) as ArrayLike<number>;
+  if (color[0] !== 0 || color[1] !== 0 || color[2] !== 0 || color[3] !== 0) {
+    gl.clearColor(0, 0, 0, 0);
+    undo.push(() => gl.clearColor(color[0], color[1], color[2], color[3]));
+  }
+  const depth = gl.getParameter(DEPTH_CLEAR_VALUE) as number;
+  if (depth !== 1) {
+    gl.clearDepth(1);
+    undo.push(() => gl.clearDepth(depth));
+  }
+  const stencil = gl.getParameter(STENCIL_CLEAR_VALUE) as number;
+  if (stencil !== 0) {
+    gl.clearStencil(0);
+    undo.push(() => gl.clearStencil(stencil));
+  }
+  try {
+    gl.clear(COLOR_BUFFER_BIT | DEPTH_BUFFER_BIT | STENCIL_BUFFER_BIT);
+  } finally {
+    for (let i = undo.length - 1; i >= 0; i--) undo[i]();
+  }
+}
 
 /** The session a layer was created for. */
 export function sessionOfLayer(layer: XRWebGLLayer): SessionState {

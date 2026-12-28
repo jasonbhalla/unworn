@@ -38,6 +38,7 @@ import type { ConstructKey } from './internal.js';
 import {
   XRWebGLLayer,
   canvasOfLayer,
+  clearLayerFramebuffer,
   fitLayerCanvas,
   layerFramebufferSize,
   layerViewport,
@@ -47,6 +48,9 @@ import type {
   RuntimeFrame,
   RuntimeInput,
   RuntimeSessionHooks,
+  XRDepthDataFormat,
+  XRDepthType,
+  XRDepthUsage,
   XREnvironmentBlendMode,
   XRImmersiveSessionMode,
   XRInteractionMode,
@@ -64,6 +68,7 @@ import {
 } from './space.js';
 import type { XRReferenceSpaceType } from './space.js';
 import type {
+  DepthState,
   FrameData,
   FrameState,
   RenderStateValues,
@@ -141,6 +146,8 @@ export interface SessionSetup {
   options: ResolvedOptions;
   /** Granted feature descriptors. */
   features: readonly string[];
+  /** The depth sensing configuration when `'depth-sensing'` is among the features, else null. */
+  depth: DepthState | null;
   /** Called once when the session shuts down. */
   onShutdown: () => void;
 }
@@ -242,6 +249,7 @@ export class XRSession extends EventTarget {
       hitTestSources: new Set(),
       transientHitTestSources: new Set(),
       canvasSizes: new Map(),
+      depth: setup.depth === null ? null : { ...setup.depth },
       domOverlayType: null,
       lastFrameRate: immersive ? setup.runtime.frameRate() : null,
       onShutdown: setup.onShutdown,
@@ -324,6 +332,56 @@ export class XRSession extends EventTarget {
   get domOverlayState(): { readonly type: string } | null {
     const type = this[STATE].domOverlayType;
     return type === null ? null : overlayStates[type];
+  }
+
+  /**
+   * WebXR Depth Sensing Module: whether the page reads depth in script (`'cpu-optimized'`, through
+   * `XRFrame.getDepthInformation()`) or in a shader (`'gpu-optimized'`, through `XRWebGLBinding`).
+   * Throws `InvalidStateError` when the session was not granted `'depth-sensing'`.
+   */
+  get depthUsage(): XRDepthUsage {
+    return depthOf(this[STATE]).usage;
+  }
+
+  /**
+   * WebXR Depth Sensing Module: how each depth value is stored. Throws `InvalidStateError` when
+   * the session was not granted `'depth-sensing'`.
+   */
+  get depthDataFormat(): XRDepthDataFormat {
+    return depthOf(this[STATE]).dataFormat;
+  }
+
+  /**
+   * WebXR Depth Sensing Module: the kind of depth delivered, or null when the device does not
+   * tell raw depth from smoothed. Throws `InvalidStateError` when the session was not granted
+   * `'depth-sensing'`.
+   */
+  get depthType(): XRDepthType | null {
+    return depthOf(this[STATE]).type;
+  }
+
+  /**
+   * WebXR Depth Sensing Module: false while depth sensing is paused, when no depth is handed out.
+   * Throws `InvalidStateError` when the session was not granted `'depth-sensing'`.
+   */
+  get depthActive(): boolean {
+    return depthOf(this[STATE]).active;
+  }
+
+  /**
+   * Stop handing out depth until `resumeDepthSensing()` (WebXR Depth Sensing Module). Only inside
+   * a `requestAnimationFrame` callback; `NotSupportedError` without `'depth-sensing'`.
+   */
+  pauseDepthSensing(): void {
+    setDepthActive(this[STATE], false);
+  }
+
+  /**
+   * Hand out depth again after `pauseDepthSensing()` (WebXR Depth Sensing Module). Only inside a
+   * `requestAnimationFrame` callback; `NotSupportedError` without `'depth-sensing'`.
+   */
+  resumeDepthSensing(): void {
+    setDepthActive(this[STATE], true);
   }
 
   /**
@@ -598,6 +656,29 @@ defineEventHandlers(XRSession, [
   'frameratechange',
 ]);
 
+/** The depth state behind the depth attributes, which exist only with `'depth-sensing'`. */
+function depthOf(state: SessionState): DepthState {
+  if (state.depth === null) {
+    throw domError('InvalidStateError', "The session was not granted 'depth-sensing'.");
+  }
+  return state.depth;
+}
+
+/** WebXR Depth Sensing Module, "pauseDepthSensing" and "resumeDepthSensing". */
+function setDepthActive(state: SessionState, active: boolean): void {
+  if (state.ended) throw domError('InvalidStateError', 'The session has ended.');
+  if (state.animationFrame === null || !state.animationFrame.active) {
+    throw domError(
+      'InvalidStateError',
+      'Depth sensing can only be paused or resumed inside a requestAnimationFrame callback.',
+    );
+  }
+  if (state.depth === null) {
+    throw domError('NotSupportedError', "The session was not granted 'depth-sensing'.");
+  }
+  state.depth.active = active;
+}
+
 const overlayStates = {
   screen: Object.freeze({ type: 'screen' }),
   floating: Object.freeze({ type: 'floating' }),
@@ -852,6 +933,8 @@ function runAnimationFrame(state: SessionState, data: FrameData): void {
   // "A frame should be rendered" only with a base layer; a hidden session gets no callbacks.
   if (render.baseLayer === null || state.visibilityState === 'hidden') return;
   if (state.callbacks.length === 0) return;
+  // A device's framebuffer starts every frame cleared.
+  if (state.immersive) clearLayerFramebuffer(render.baseLayer);
   const running = state.callbacks;
   state.callbacks = [];
   state.runningCallbacks = running;

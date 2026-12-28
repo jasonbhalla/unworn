@@ -19,6 +19,10 @@ export type { XRPointInit, XRRayDirectionInit } from './geometry.js';
 export { XRPose, XRViewerPose, XRView, XRViewport } from './pose.js';
 export { XRLayer, XRWebGLLayer } from './layer.js';
 export type { XRWebGLContextLike, XRWebGLLayerInit } from './layer.js';
+export { XRDepthInformation, XRCPUDepthInformation } from './depth.js';
+export type { XRDepthStateInit } from './depth.js';
+export { XRWebGLBinding, XRWebGLDepthInformation } from './webgl-binding.js';
+export type { XRTextureType } from './webgl-binding.js';
 export {
   XRInputSource,
   XRInputSourceArray,
@@ -50,6 +54,11 @@ export type {
 export { FEATURES } from './features.js';
 export type {
   RuntimeButton,
+  RuntimeDepthConfiguration,
+  RuntimeDepthImage,
+  RuntimeDepthSensor,
+  RuntimeDepthSupport,
+  RuntimeDepthTextureEncoding,
   RuntimeFov,
   RuntimeFrame,
   RuntimeGamepad,
@@ -61,6 +70,9 @@ export type {
   RuntimeSubmission,
   RuntimeView,
   RuntimeViewport,
+  XRDepthDataFormat,
+  XRDepthType,
+  XRDepthUsage,
   XREnvironmentBlendMode,
   XREye,
   XRHandedness,

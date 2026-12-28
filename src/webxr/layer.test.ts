@@ -3,6 +3,8 @@ import { XRLayer, XRWebGLLayer, markXRCompatible } from './layer.js';
 import { XRViewport } from './pose.js';
 import type { XRView } from './pose.js';
 import { createXRSystem } from './system.js';
+import { GL, clearState, createFakeTextureGL } from './testing/fake-gl.js';
+import type { FakeTextureGL } from './testing/fake-gl.js';
 import { FakeRuntime, createFakeGL } from './testing/fake-runtime.js';
 import { inFrame, startSession } from './testing/harness.js';
 
@@ -350,6 +352,110 @@ describe('the canvas after the session', () => {
     gl.canvas.height = 768;
     await session.end();
     expect(gl.canvas).toEqual({ width: 1024, height: 768 });
+  });
+});
+
+describe('the framebuffer of an immersive session', () => {
+  /** What a clear of a whole, untouched drawing buffer looks like. */
+  const CLEARED = { canvas: true, color: [0, 0, 0, 0], depth: 1, stencil: 0, everywhere: true };
+
+  /** An immersive session whose layer draws into a context that records its clears. */
+  async function withContext(version: 1 | 2 = 2) {
+    const runtime = new FakeRuntime();
+    const xr = createXRSystem(runtime);
+    const session = await xr.requestSession('immersive-vr');
+    const gl = createFakeTextureGL(version);
+    session.updateRenderState({ baseLayer: new XRWebGLLayer(session, gl) });
+    runtime.frame();
+    return { runtime, xr, session, gl };
+  }
+
+  /** Leave a context the way a renderer might at the end of a frame. */
+  function disturb(gl: FakeTextureGL): void {
+    gl.bindFramebuffer(GL.FRAMEBUFFER, { page: 'render target' });
+    gl.enable(GL.SCISSOR_TEST);
+    gl.colorMask(false, true, false, true);
+    gl.depthMask(false);
+    gl.stencilMaskSeparate(GL.FRONT, 0x0f);
+    gl.stencilMaskSeparate(GL.BACK, 0);
+    gl.clearColor(0.25, 0.5, 0.75, 1);
+    gl.clearDepth(0.5);
+    gl.clearStencil(7);
+    if (gl.version === 2) {
+      gl.bindFramebuffer(GL.READ_FRAMEBUFFER, { page: 'read target' });
+      gl.enable(GL.RASTERIZER_DISCARD);
+    }
+  }
+
+  it('is cleared before the callbacks of every animation frame', async () => {
+    const { runtime, session, gl } = await withContext();
+    // No callback was due in the frame that applied the render state: nothing to clear for.
+    expect(gl.clears).toEqual([]);
+    const seen: number[] = [];
+    session.requestAnimationFrame(() => seen.push(gl.clears.length));
+    session.requestAnimationFrame(() => seen.push(gl.clears.length));
+    runtime.frame();
+    // Once per frame, before the first callback.
+    expect(seen).toEqual([1, 1]);
+    expect(gl.clears).toEqual([CLEARED]);
+    inFrame(runtime, session, () => expect(gl.clears.length).toBe(2));
+    expect(gl.clears).toEqual([CLEARED, CLEARED]);
+    expect(gl.errors).toEqual([]);
+  });
+
+  it('is cleared in full whatever state the page left, and that state is put back', async () => {
+    for (const version of [1, 2] as const) {
+      const { runtime, session, gl } = await withContext(version);
+      disturb(gl);
+      const before = clearState(gl);
+      inFrame(runtime, session, () => {
+        // The page finds its own state inside the callback, too.
+        expect(clearState(gl)).toEqual(before);
+      });
+      expect(gl.clears).toEqual([CLEARED]);
+      expect(clearState(gl)).toEqual(before);
+      expect(gl.errors).toEqual([]);
+    }
+  });
+
+  it('is left alone when no callback will run', async () => {
+    const { runtime, session, gl } = await withContext();
+    runtime.frame();
+    runtime.hooks!.onVisibility('hidden');
+    session.requestAnimationFrame(() => {});
+    runtime.frame();
+    expect(gl.clears).toEqual([]);
+    runtime.hooks!.onVisibility('visible');
+    runtime.frame();
+    expect(gl.clears).toEqual([CLEARED]);
+  });
+
+  it('is not cleared through a lost context', async () => {
+    const { runtime, session, gl } = await withContext();
+    gl.lost = true;
+    let ran = false;
+    inFrame(runtime, session, () => (ran = true));
+    expect(ran).toBe(true);
+    expect(gl.clears).toEqual([]);
+  });
+
+  it("is not what an inline session draws into: its canvas is the page's to clear", async () => {
+    const pending: ((time: number) => void)[] = [];
+    const xr = createXRSystem(new FakeRuntime(), {
+      scheduleInlineFrame: (callback) => {
+        pending.push(callback);
+        return () => {};
+      },
+    });
+    const session = await xr.requestSession('inline');
+    const gl = createFakeTextureGL();
+    session.updateRenderState({ baseLayer: new XRWebGLLayer(session, gl) });
+    pending.shift()!(0);
+    let ran = false;
+    session.requestAnimationFrame(() => (ran = true));
+    pending.shift()!(16);
+    expect(ran).toBe(true);
+    expect(gl.clears).toEqual([]);
   });
 });
 

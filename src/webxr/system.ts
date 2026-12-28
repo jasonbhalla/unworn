@@ -3,6 +3,8 @@
  * creates sessions, and keeps the rules about how many may run at once.
  */
 
+import { readDepthStateInit, resolveDepthConfiguration } from './depth.js';
+import type { DepthRequest, XRDepthStateInit } from './depth.js';
 import { resolveFeatures } from './features.js';
 import {
   CONSTRUCT,
@@ -69,6 +71,11 @@ export interface XRSessionInit {
   optionalFeatures?: string[];
   /** WebXR DOM Overlays Module: the element to show over the scene. */
   domOverlay?: { root: unknown } | null;
+  /**
+   * WebXR Depth Sensing Module: how the page wants to read depth. Needed for `'depth-sensing'`
+   * to be granted.
+   */
+  depthSensing?: XRDepthStateInit;
 }
 
 const SESSION_MODES: readonly XRSessionMode[] = ['inline', 'immersive-vr', 'immersive-ar'];
@@ -176,6 +183,7 @@ export class XRSystem extends EventTarget {
     let requiredFeatures: string[];
     let optionalFeatures: string[];
     let overlayRoot: unknown = null;
+    let depthRequest: DepthRequest | null = null;
     try {
       if (arguments.length < 1) throw new TypeError('requestSession: 1 argument required.');
       wanted = String(mode) as XRSessionMode;
@@ -192,6 +200,7 @@ export class XRSystem extends EventTarget {
         }
         overlayRoot = overlay.root;
       }
+      if (init.depthSensing !== undefined) depthRequest = readDepthStateInit(init.depthSensing);
     } catch (error) {
       return Promise.reject(error);
     }
@@ -237,6 +246,7 @@ export class XRSystem extends EventTarget {
             requiredFeatures,
             optionalFeatures,
             overlayRoot,
+            depthRequest,
           );
           // Input sources are announced only once the page could be listening. A frame that a
           // runtime delivers from a microtask it queued while starting would run before the
@@ -261,22 +271,31 @@ function startSession(
   requiredFeatures: readonly string[],
   optionalFeatures: readonly string[],
   overlayRoot: unknown,
+  depthRequest: DepthRequest | null,
 ): XRSession {
   const system = xr[STATE];
   const runtime = system.runtime;
   if (system.disposed || (mode !== 'inline' && !runtime.supportsMode(mode))) {
     throw domError('NotSupportedError', `The device does not support '${mode}' sessions.`);
   }
+  // Depth Sensing Module, "Initialization": without a `depthSensing` dictionary, or when its
+  // preferences cannot be met, the feature is unresolved: fatal when required, dropped otherwise.
+  const depthConfiguration =
+    mode !== 'inline' && depthRequest !== null
+      ? resolveDepthConfiguration(depthRequest, runtime.depthSupport?.(mode) ?? null)
+      : null;
   const features = resolveFeatures({
     mode,
     requiredFeatures,
     optionalFeatures,
     hasDomOverlayRoot: overlayRoot !== null,
+    hasDepthConfiguration: depthConfiguration !== null,
     runtime,
   });
   if (features === null) {
     throw domError('NotSupportedError', 'A required feature is not supported by the device.');
   }
+  const depth = features.includes('depth-sensing') ? depthConfiguration : null;
   let session: XRSession;
   const onShutdown = () => {
     if (mode === 'inline') {
@@ -290,7 +309,7 @@ function startSession(
     }
   };
   session = createSession(
-    { mode, runtime, options: system.options, features, onShutdown },
+    { mode, runtime, options: system.options, features, depth, onShutdown },
     features.includes('dom-overlay'),
   );
   if (mode === 'inline') {
@@ -311,7 +330,19 @@ function startSession(
       onVisibility: hooks.onVisibility,
       onReset: hooks.onReset,
     },
-    { features, domOverlayRoot: features.includes('dom-overlay') ? overlayRoot : null },
+    {
+      features,
+      domOverlayRoot: features.includes('dom-overlay') ? overlayRoot : null,
+      depth:
+        depth === null
+          ? null
+          : {
+              usage: depth.usage,
+              dataFormat: depth.dataFormat,
+              type: depth.type,
+              matchDepthView: depth.matchDepthView,
+            },
+    },
   );
   started = true;
   if (session[STATE].ended) {

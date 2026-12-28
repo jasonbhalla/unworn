@@ -8,6 +8,9 @@
 
 import type { PoseLike } from '../math/index.js';
 import type {
+  RuntimeDepthConfiguration,
+  RuntimeDepthSensor,
+  RuntimeDepthTextureEncoding,
   RuntimeFrame,
   RuntimeInput,
   RuntimeView,
@@ -78,6 +81,31 @@ export interface RenderStateValues {
   passthroughFullyObscured: boolean | null;
 }
 
+/** A session's depth sensing: what was granted, and whether the page has paused it. */
+export interface DepthState extends RuntimeDepthConfiguration {
+  /** What a `'gpu-optimized'` texture holds, as the device declared. */
+  textureEncoding: RuntimeDepthTextureEncoding;
+  /** False between `pauseDepthSensing()` and `resumeDepthSensing()`. */
+  active: boolean;
+}
+
+/**
+ * One view's depth for one frame, ready to be handed to the page in any form: the device's image,
+ * reprojected into the view when the page wanted that.
+ */
+export interface PreparedDepth {
+  width: number;
+  height: number;
+  /** Row 0 at the bottom, left to right; a value that is not positive means no reading. */
+  readings: Uint16Array | Float32Array;
+  /** Factor from a reading to metres. */
+  rawValueToMeters: number;
+  /** Null when the image is lined up with the view; else where it was taken from. */
+  sensor: RuntimeDepthSensor | null;
+  /** The buffer made for `XRCPUDepthInformation.data`, once it has been asked for. */
+  cpu: { data: ArrayBuffer; rawValueToMeters: number } | null;
+}
+
 /** Something that has a size we change and put back: a canvas. */
 export interface CanvasLike {
   width: number;
@@ -136,6 +164,8 @@ export interface SessionState {
     CanvasLike,
     { width: number; height: number; ours: { width: number; height: number } }
   >;
+  /** Depth sensing, when `'depth-sensing'` was granted, else null. */
+  depth: DepthState | null;
   /** The DOM overlay type when `'dom-overlay'` was granted, else null. */
   domOverlayType: 'screen' | 'floating' | 'head-locked' | null;
   /** The frame rate last seen, to notice changes. */
@@ -158,4 +188,6 @@ export interface FrameState {
   animationFrame: boolean;
   /** Hit test results worked out so far in this frame, by source. */
   hitTestResults: Map<object, readonly unknown[]>;
+  /** Depth asked of the device so far in this frame, by view index; made on first use. */
+  depth?: Map<number, PreparedDepth | null>;
 }

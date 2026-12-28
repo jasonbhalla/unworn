@@ -33,11 +33,11 @@ export const FEATURES: ReadonlyMap<string, FeatureInfo> = new Map<string, Featur
   ['hand-tracking', { implemented: true, immersiveOnly: true }],
   ['hit-test', { implemented: true }],
   ['dom-overlay', { implemented: true, immersiveOnly: true }],
+  ['depth-sensing', { implemented: true, immersiveOnly: true }],
   // Known names without an implementation: negotiated, never granted.
   ['anchors', { implemented: false }],
   ['plane-detection', { implemented: false }],
   ['mesh-detection', { implemented: false }],
-  ['depth-sensing', { implemented: false }],
   ['light-estimation', { implemented: false }],
   ['layers', { implemented: false }],
   ['camera-access', { implemented: false }],
@@ -59,6 +59,11 @@ export interface FeatureRequest {
   optionalFeatures: readonly string[];
   /** Whether the page named a DOM overlay root, without which `'dom-overlay'` cannot be granted. */
   hasDomOverlayRoot: boolean;
+  /**
+   * Whether the page's `depthSensing` preferences can be met by the device, without which
+   * `'depth-sensing'` cannot be granted (Depth Sensing Module, "Initialization").
+   */
+  hasDepthConfiguration: boolean;
   runtime: XRRuntime;
 }
 
@@ -78,6 +83,7 @@ export function resolveFeatures(request: FeatureRequest): string[] | null {
     if (!info || !info.implemented) return false;
     if (info.immersiveOnly && !immersive) return false;
     if (feature === 'dom-overlay' && !request.hasDomOverlayRoot) return false;
+    if (feature === 'depth-sensing' && !request.hasDepthConfiguration) return false;
     // An inline session can be located in the room only by a device that reports poses for it.
     if (!immersive && (feature === 'local' || feature === 'local-floor')) {
       if (typeof runtime.inlineFrame !== 'function') return false;

@@ -12,6 +12,8 @@ import { HAND_JOINTS } from '../hand.js';
 import type { XRWebGLContextLike } from '../layer.js';
 import type {
   RuntimeButton,
+  RuntimeDepthImage,
+  RuntimeDepthSupport,
   RuntimeFrame,
   RuntimeHit,
   RuntimeInput,
@@ -109,6 +111,35 @@ export function fakeHand(
   };
 }
 
+/**
+ * A depth image of whole millimetres, as a device hands one over: `at(column, row)` gives each
+ * reading, with row 0 the bottom row of the image.
+ */
+export function fakeDepthImage(
+  width: number,
+  height: number,
+  at: (column: number, row: number) => number,
+): RuntimeDepthImage {
+  const data = new Uint16Array(width * height);
+  for (let row = 0; row < height; row++) {
+    for (let column = 0; column < width; column++) data[row * width + column] = at(column, row);
+  }
+  return { width, height, data, rawValueToMeters: 0.001 };
+}
+
+/** A device that senses depth: both usages, all three data formats, in both immersive modes. */
+export function depthRuntime(support: Partial<RuntimeDepthSupport> = {}): FakeRuntime {
+  const runtime = new FakeRuntime();
+  runtime.features['immersive-vr'].add('depth-sensing');
+  runtime.features['immersive-ar'].add('depth-sensing');
+  runtime.depth = {
+    usages: ['cpu-optimized', 'gpu-optimized'],
+    dataFormats: ['luminance-alpha', 'float32', 'unsigned-short'],
+    ...support,
+  };
+  return runtime;
+}
+
 /** A device that does what the test tells it and remembers what the layer asked of it. */
 export class FakeRuntime implements XRRuntime {
   /** Modes `supportsMode()` accepts. */
@@ -146,6 +177,13 @@ export class FakeRuntime implements XRRuntime {
     direction: readonly number[];
     entityTypes: readonly XRHitTestTrackableType[];
   }[] = [];
+
+  /** What `depthSupport()` returns: null for a device that does not sense depth. */
+  depth: RuntimeDepthSupport | null = null;
+  /** The image `depthImage()` returns for each view index; a missing entry means none. */
+  depthImages: (RuntimeDepthImage | null)[] = [];
+  /** The view index of every call to `depthImage()`, in order. */
+  depthCalls: number[] = [];
 
   /** What the layer did. */
   hooks: RuntimeSessionHooks | null = null;
@@ -240,6 +278,15 @@ export class FakeRuntime implements XRRuntime {
   endSession(): void {
     this.endCount++;
     this.hooks = null;
+  }
+
+  depthSupport(): RuntimeDepthSupport | null {
+    return this.depth;
+  }
+
+  depthImage(_frame: RuntimeFrame, viewIndex: number): RuntimeDepthImage | null {
+    this.depthCalls.push(viewIndex);
+    return this.depthImages[viewIndex] ?? null;
   }
 
   hapticPulse(inputId: string, intensity: number, durationMs: number): boolean {

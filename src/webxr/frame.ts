@@ -5,6 +5,8 @@
 
 import { m4, pose } from '../math/index.js';
 import type { PoseLike } from '../math/index.js';
+import { createCPUDepthInformation } from './depth.js';
+import type { XRCPUDepthInformation } from './depth.js';
 import { rigidTransformFromPose } from './geometry.js';
 import { XRJointPose, XRJointSpace, jointOfSpace } from './hand.js';
 import {
@@ -236,6 +238,44 @@ export class XRFrame {
       );
     }
     return hitTestResultsFor(frame, hitTestSource);
+  }
+
+  /**
+   * The depth of the real world as seen through `view`, for reading in script (WebXR Depth
+   * Sensing Module, "getDepthInformation"). Null when depth sensing is paused or the device has
+   * no depth for this frame.
+   *
+   * Throws `NotSupportedError` when the session was not granted `'depth-sensing'`, and
+   * `InvalidStateError` when this is not an active animation frame, the view is not of this
+   * frame, or the session's depth usage is not `'cpu-optimized'`.
+   */
+  getDepthInformation(view: XRView): XRCPUDepthInformation | null {
+    requireArguments(arguments.length, 1, 'XRFrame.getDepthInformation');
+    if (!(view instanceof XRView)) {
+      throw new TypeError('XRFrame.getDepthInformation: the argument must be an XRView.');
+    }
+    const frame = this[STATE];
+    const depth = frame.session.depth;
+    if (depth === null) {
+      throw domError('NotSupportedError', "The session was not granted 'depth-sensing'.");
+    }
+    if (!frame.active) throw inactive();
+    if (!frame.animationFrame) {
+      throw domError(
+        'InvalidStateError',
+        'getDepthInformation can only be called on a frame passed to a requestAnimationFrame callback.',
+      );
+    }
+    if (view[STATE].frame !== frame) {
+      throw domError('InvalidStateError', 'The view was not obtained from this XRFrame.');
+    }
+    if (depth.usage !== 'cpu-optimized') {
+      throw domError(
+        'InvalidStateError',
+        "The session's depth usage is 'gpu-optimized': use XRWebGLBinding.getDepthInformation().",
+      );
+    }
+    return createCPUDepthInformation(frame, view, depth);
   }
 
   /**

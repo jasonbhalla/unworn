@@ -96,7 +96,7 @@ describe('navigator.xr.requestSession', () => {
 
   it('never grants a known feature it does not implement, even when the device lists it', async () => {
     const runtime = new FakeRuntime();
-    for (const name of ['anchors', 'plane-detection', 'layers', 'depth-sensing']) {
+    for (const name of ['anchors', 'plane-detection', 'layers', 'light-estimation']) {
       runtime.features['immersive-ar'].add(name);
     }
     const xr = createXRSystem(runtime);
@@ -107,7 +107,7 @@ describe('navigator.xr.requestSession', () => {
       await rejection(xr.requestSession('immersive-ar', { requiredFeatures: ['plane-detection'] })),
     ).toBe('NotSupportedError');
     const session = await xr.requestSession('immersive-ar', {
-      optionalFeatures: ['anchors', 'plane-detection', 'layers', 'depth-sensing', 'hit-test'],
+      optionalFeatures: ['anchors', 'plane-detection', 'layers', 'light-estimation', 'hit-test'],
     });
     expect([...session.enabledFeatures]).toEqual(['viewer', 'local', 'hit-test']);
   });

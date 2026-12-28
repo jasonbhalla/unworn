@@ -43,6 +43,27 @@ export type XRTargetRayMode = 'gaze' | 'tracked-pointer' | 'screen' | 'transient
 /** The kinds of real-world geometry a hit test can be asked to consider (WebXR Hit Test Module). */
 export type XRHitTestTrackableType = 'point' | 'plane' | 'mesh';
 
+/** Where a page reads depth: in script, or in a shader (WebXR Depth Sensing Module). */
+export type XRDepthUsage = 'cpu-optimized' | 'gpu-optimized';
+
+/** How one depth value is stored for the page (WebXR Depth Sensing Module). */
+export type XRDepthDataFormat = 'luminance-alpha' | 'float32' | 'unsigned-short';
+
+/** Depth as measured, or with the device's noise removal (WebXR Depth Sensing Module). */
+export type XRDepthType = 'raw' | 'smooth';
+
+/**
+ * What a `'gpu-optimized'` depth texture holds.
+ *
+ * - `'raw'`: what the Depth Sensing Module describes. One 2D texture per view in the session's
+ *   data format; a texel times `rawValueToMeters` is a distance in metres.
+ * - `'depth-buffer'`: one `R32F` array texture with a layer per view, whatever the session's data
+ *   format, whose texels are the values a depth buffer would hold for the real world under the
+ *   view's projection (1 where there is no reading). This is not in the specification; it is the
+ *   layout three.js reads, by writing the texel straight to `gl_FragDepth`. See docs/webxr.md.
+ */
+export type RuntimeDepthTextureEncoding = 'raw' | 'depth-buffer';
+
 /** A rectangle of pixels in the framebuffer. The origin is the bottom-left corner, as in WebGL. */
 export interface RuntimeViewport {
   x: number;
@@ -189,6 +210,81 @@ export interface RuntimeHit {
   originFromHit: PoseLike;
 }
 
+/** What a device that senses depth offers. Returned by `XRRuntime.depthSupport()`. */
+export interface RuntimeDepthSupport {
+  /**
+   * The usages offered, the device's preferred one first. The WebXR layer produces either from
+   * the same images, so a device normally lists both.
+   */
+  usages: readonly XRDepthUsage[];
+  /**
+   * The data formats offered, the device's preferred one first. The layer converts the device's
+   * images to whichever the page is granted. The specification wants `'luminance-alpha'` to be
+   * among them.
+   */
+  dataFormats: readonly XRDepthDataFormat[];
+  /**
+   * The kinds of depth the device can deliver, preferred first. Leave it out when the device does
+   * not make the distinction: a page's `depthTypeRequest` is then ignored and `depthType` is null.
+   */
+  types?: readonly XRDepthType[];
+  /**
+   * What a `'gpu-optimized'` depth texture holds. Default `'raw'`. With `'depth-buffer'` the
+   * texture is `R32F` whatever data format the session has: a `'gpu-optimized'` session is given
+   * `'float32'` unless the page insists on another of `dataFormats`.
+   */
+  textureEncoding?: RuntimeDepthTextureEncoding;
+}
+
+/** The depth sensing configuration a session was granted. */
+export interface RuntimeDepthConfiguration {
+  usage: XRDepthUsage;
+  dataFormat: XRDepthDataFormat;
+  /** The kind of depth to deliver, or null when the device named no types. */
+  type: XRDepthType | null;
+  /**
+   * Whether the page wants depth that lines up with each view (the default). The layer does the
+   * lining up, so this is for information: a device may use it to choose which image to send.
+   */
+  matchDepthView: boolean;
+}
+
+/** One depth image: how far away the real world is, seen through one view or one sensor. */
+export interface RuntimeDepthImage {
+  /** Number of columns. */
+  width: number;
+  /** Number of rows. */
+  height: number;
+  /**
+   * The readings, `width * height` of them, row by row. Row 0 is the bottom row of the image and
+   * each row runs from left to right, as WebGL stores an image. 0 (or anything that is not a
+   * positive finite number) means there is no reading there. A reading is the distance from the
+   * plane through the eye or sensor at right angles to its forward axis, not the length of the
+   * ray: a wall faced squarely reads the same everywhere.
+   */
+  data: Uint16Array | Float32Array;
+  /** The factor from a reading to metres: 0.001 for whole millimetres. */
+  rawValueToMeters: number;
+  /**
+   * Leave out when the image is lined up with the view it was asked for: taken from that view's
+   * pose in this frame, covering exactly its field of view. Otherwise, the sensor the image came
+   * from: its field of view and where it was when the image was taken. The layer then reprojects
+   * the image into the view, unless the page asked for depth as the sensor saw it.
+   */
+  sensor?: RuntimeDepthSensor;
+}
+
+/** Where a depth image that is not lined up with a view was taken from. */
+export interface RuntimeDepthSensor {
+  /** The field of view the image covers. */
+  fov: RuntimeFov;
+  /**
+   * The sensor's pose in the tracking origin when the image was taken, with the axes of a view:
+   * +X right, +Y up, looking along −Z.
+   */
+  originFromSensor: PoseLike;
+}
+
 /** The calls a runtime makes into the WebXR layer while an immersive session runs. */
 export interface RuntimeSessionHooks {
   /**
@@ -216,6 +312,11 @@ export interface RuntimeSessionInfo {
   features: readonly string[];
   /** The page's DOM overlay root element when `'dom-overlay'` was granted, else `null`. */
   domOverlayRoot: unknown;
+  /**
+   * The depth sensing configuration when `'depth-sensing'` was granted, else `null`. (Optional
+   * only so that code written before depth sensing still compiles; the layer always passes it.)
+   */
+  depth?: RuntimeDepthConfiguration | null;
 }
 
 /** A finished frame: what the page drew, and where. */
@@ -361,6 +462,22 @@ export interface XRRuntime {
    * whether the pulse was played. Optional.
    */
   hapticPulse?(inputId: string, intensity: number, durationMs: number): boolean;
+
+  /**
+   * What the device offers for depth sensing in this mode, or `null` for none. Optional. The
+   * `'depth-sensing'` feature is granted only when this returns something, `supportedFeatures()`
+   * lists `'depth-sensing'`, and the page's preferences can be met (see docs/webxr.md).
+   */
+  depthSupport?(mode: XRImmersiveSessionMode): RuntimeDepthSupport | null;
+
+  /**
+   * The depth image for one view of `frame` (`viewIndex` counts through `views()`), or `null`
+   * when there is none for this frame. Asked at most once per frame and view, from inside
+   * `hooks.onFrame`, and only when the page reads depth while depth sensing is not paused. The
+   * image must stay as it is until `hooks.onFrame` returns, so each view of a frame needs arrays
+   * of its own; after that the device may reuse them.
+   */
+  depthImage?(frame: RuntimeFrame, viewIndex: number): RuntimeDepthImage | null;
 
   /**
    * Register the function to call when the device appears, disappears or changes, so that the

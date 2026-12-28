@@ -17,8 +17,16 @@ function resolve(
   optionalFeatures: string[],
   runtime = new FakeRuntime(),
   hasDomOverlayRoot = false,
+  hasDepthConfiguration = false,
 ) {
-  return resolveFeatures({ mode, requiredFeatures, optionalFeatures, hasDomOverlayRoot, runtime });
+  return resolveFeatures({
+    mode,
+    requiredFeatures,
+    optionalFeatures,
+    hasDomOverlayRoot,
+    hasDepthConfiguration,
+    runtime,
+  });
 }
 
 describe('defaultFeatures', () => {
@@ -64,7 +72,7 @@ describe('resolveFeatures', () => {
 
   it('grants exactly the implemented features on a device that claims everything', () => {
     const all = [...FEATURES.keys(), 'made-up-feature'];
-    expect(resolve('immersive-ar', [], all, generousRuntime(), true)).toEqual([
+    expect(resolve('immersive-ar', [], all, generousRuntime(), true, true)).toEqual([
       'viewer',
       'local',
       'local-floor',
@@ -74,13 +82,17 @@ describe('resolveFeatures', () => {
       'hand-tracking',
       'hit-test',
       'dom-overlay',
+      'depth-sensing',
     ]);
     // An inline session cannot have the immersive-only ones, nor room-scale spaces from a
     // device that reports no poses for inline sessions.
-    expect(resolve('inline', [], all, generousRuntime(), true)).toEqual(['viewer', 'hit-test']);
+    expect(resolve('inline', [], all, generousRuntime(), true, true)).toEqual([
+      'viewer',
+      'hit-test',
+    ]);
     const posed = generousRuntime();
     posed.inlineFrame = (time) => posed.makeFrame({ time });
-    expect(resolve('inline', [], all, posed, true)).toEqual([
+    expect(resolve('inline', [], all, posed, true, true)).toEqual([
       'viewer',
       'local',
       'local-floor',
@@ -97,14 +109,27 @@ describe('resolveFeatures', () => {
     ]);
   });
 
-  it('knows the feature names of the modules it does not implement', () => {
-    for (const name of [
-      'anchors',
-      'plane-detection',
+  it("needs a depth configuration for 'depth-sensing'", () => {
+    const runtime = generousRuntime();
+    expect(resolve('immersive-ar', ['depth-sensing'], [], runtime, false, false)).toBeNull();
+    expect(resolve('immersive-ar', [], ['depth-sensing'], runtime, false, false)).toEqual([
+      'viewer',
+      'local',
+    ]);
+    expect(resolve('immersive-ar', ['depth-sensing'], [], runtime, false, true)).toEqual([
+      'viewer',
+      'local',
       'depth-sensing',
-      'light-estimation',
-      'layers',
-    ]) {
+    ]);
+    // Never for an inline session, and never from a device that does not offer it.
+    expect(resolve('inline', ['depth-sensing'], [], runtime, false, true)).toBeNull();
+    expect(
+      resolve('immersive-ar', ['depth-sensing'], [], new FakeRuntime(), false, true),
+    ).toBeNull();
+  });
+
+  it('knows the feature names of the modules it does not implement', () => {
+    for (const name of ['anchors', 'plane-detection', 'light-estimation', 'layers']) {
       expect(FEATURES.get(name)).toEqual({ implemented: false });
     }
   });

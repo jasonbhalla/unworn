@@ -4,6 +4,7 @@
  * `instanceof` and `new` in existing libraries work unchanged.
  */
 
+import { XRCPUDepthInformation, XRDepthInformation } from './depth.js';
 import {
   XRInputSourceEvent,
   XRInputSourcesChangeEvent,
@@ -28,6 +29,7 @@ import { XRRenderState, XRSession } from './session.js';
 import { XRBoundedReferenceSpace, XRReferenceSpace, XRSpace } from './space.js';
 import { XRSystem, createXRSystem, disposeXRSystem } from './system.js';
 import type { WebXROptions } from './system.js';
+import { XRWebGLBinding, XRWebGLDepthInformation } from './webgl-binding.js';
 
 /** The interface objects a page finds on the global object, by name. */
 export const WEBXR_GLOBALS: Readonly<Record<string, unknown>> = Object.freeze({
@@ -59,14 +61,18 @@ export const WEBXR_GLOBALS: Readonly<Record<string, unknown>> = Object.freeze({
   XRHand,
   XRJointSpace,
   XRJointPose,
+  XRDepthInformation,
+  XRCPUDepthInformation,
+  XRWebGLDepthInformation,
+  XRWebGLBinding,
 });
 
 /**
- * Native interface objects that are removed while the layer is installed. Libraries take the
- * presence of `XRWebGLBinding` as a sign that the WebXR Layers API can be used, and would then
- * hand our session to a native constructor that cannot accept it.
+ * Native interface objects that are removed while the layer is installed, because a library that
+ * finds one would hand our session to a native constructor that cannot accept it. (A native
+ * `XRWebGLBinding` is not hidden but replaced by ours, like the other interface objects.)
  */
-const HIDDEN_GLOBALS = ['XRWebGLBinding', 'XRMediaBinding'];
+const HIDDEN_GLOBALS = ['XRMediaBinding'];
 
 type Restore = () => void;
 

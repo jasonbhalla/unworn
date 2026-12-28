@@ -4,6 +4,7 @@ import { WEBXR_GLOBALS, installWebXR } from './install.js';
 import { XRSession } from './session.js';
 import { XRSystem } from './system.js';
 import { FakeRuntime, createFakeGL, fakeController } from './testing/fake-runtime.js';
+import { XRWebGLBinding } from './webgl-binding.js';
 
 type Globals = typeof globalThis;
 type AnyRecord = Record<string, unknown>;
@@ -74,23 +75,35 @@ describe('installWebXR', () => {
       }
     }
     class NativeSession {}
-    class NativeBinding {}
+    class NativeBinding {
+      createProjectionLayer(): void {}
+    }
+    class NativeMediaBinding {}
     const navigator = new Navigator();
-    const target = fakeWindow({ XRSession: NativeSession, XRWebGLBinding: NativeBinding });
+    const target = fakeWindow({
+      XRSession: NativeSession,
+      XRWebGLBinding: NativeBinding,
+      XRMediaBinding: NativeMediaBinding,
+    });
     (target as AnyRecord).navigator = navigator;
 
     const uninstall = installWebXR(target, new FakeRuntime());
     expect(navigator.xr).toBeInstanceOf(XRSystem);
     expect(target.XRSession).toBe(XRSession);
-    // A native XRWebGLBinding would be handed our session by libraries: it is hidden.
-    expect(target.XRWebGLBinding).toBeUndefined();
-    expect('XRWebGLBinding' in target).toBe(false);
+    // A native XRWebGLBinding would be handed our session by libraries. Ours takes its place; it
+    // has no createProjectionLayer, which is how libraries see that the Layers API is not there.
+    expect(target.XRWebGLBinding).toBe(XRWebGLBinding);
+    expect('createProjectionLayer' in XRWebGLBinding.prototype).toBe(false);
+    // There is nothing to put in the place of a native XRMediaBinding: it is hidden.
+    expect(target.XRMediaBinding).toBeUndefined();
+    expect('XRMediaBinding' in target).toBe(false);
 
     uninstall();
     expect(navigator.xr).toBe(nativeXR);
     expect(Object.getOwnPropertyDescriptor(navigator, 'xr')).toBeUndefined();
     expect(target.XRSession).toBe(NativeSession);
     expect(target.XRWebGLBinding).toBe(NativeBinding);
+    expect(target.XRMediaBinding).toBe(NativeMediaBinding);
   });
 
   it('restores an own navigator.xr property exactly as it was', () => {
@@ -258,7 +271,7 @@ describe('a page written against the browser API', () => {
     const window = target as unknown as {
       navigator: { xr: XRSystem };
       XRWebGLLayer: typeof webxr.XRWebGLLayer;
-      XRWebGLBinding?: unknown;
+      XRWebGLBinding: { prototype: object };
     };
     const gl = createFakeGL(800, 600);
 
@@ -282,7 +295,7 @@ describe('a page written against the browser API', () => {
 
     // 3. The layer: no layers API, so a plain XRWebGLLayer on the page's own context.
     expect((session.renderState as unknown as AnyRecord).layers).toBeUndefined();
-    expect(window.XRWebGLBinding).toBeUndefined();
+    expect('createProjectionLayer' in window.XRWebGLBinding.prototype).toBe(false);
     const layer = new window.XRWebGLLayer(session, gl, {
       antialias: true,
       alpha: true,
