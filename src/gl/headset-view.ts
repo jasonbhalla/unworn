@@ -539,10 +539,17 @@ export class HeadsetView {
             name,
             worldFromGrip: state.worldFromGrip,
             worldFromRay: state.worldFromRay,
-            // A ray is worth drawing when the controller is held up, not hanging by the side.
-            ray: quat.rotate(state.worldFromRay.q, [0, 0, -1])[1] > -0.7,
+            // A ray is worth drawing when the controller is held up, not hanging by the side;
+            // and not at all on a device that aims with the eyes.
+            ray:
+              h.input !== 'gaze-pinch' && quat.rotate(state.worldFromRay.q, [0, 0, -1])[1] > -0.7,
+            joints: state.holding === 'nothing' ? h.hands.joints(name) : undefined,
           };
         }),
+        worldFromGaze:
+          h.input === 'gaze-pinch'
+            ? pose.compose(h.wearer.kinematics.worldFromHead, h.wearer.headFromEyeGaze())
+            : undefined,
         headFromEye: eye.headFromEye,
         fov: eye.lensFov,
         // The built-in content, unless a real application is drawing its own.

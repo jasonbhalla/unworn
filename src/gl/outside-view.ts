@@ -51,8 +51,20 @@ export interface OutsideScene {
   worldFromHead: Pose;
   /** Where the body stands, which way the torso faces, and the height of the eyes. */
   torso: { x: number; z: number; yaw: number; eyeHeight: number };
-  /** Where the hands truly are, and whether to draw the ray each controller points along. */
-  hands: { name: Handedness; worldFromGrip: Pose; worldFromRay: Pose; ray: boolean }[];
+  /**
+   * Where the hands truly are, and whether to draw the ray each points along. A hand with
+   * `joints` is empty, and is drawn from them (the 25 of the WebXR Hand Input Module) with no
+   * controller in it.
+   */
+  hands: {
+    name: Handedness;
+    worldFromGrip: Pose;
+    worldFromRay: Pose;
+    ray: boolean;
+    joints?: { worldFromJoint: readonly Pose[]; radii: readonly number[] };
+  }[];
+  /** The eyes' line of sight, if it is worth drawing: from between the eyes, along −Z. */
+  worldFromGaze?: Pose;
   /** Where the headset believes the head is, if that is worth drawing as well. */
   estimatedWorldFromHead?: Pose;
   /** Points in the room that the head tracker is following: world positions, three numbers each. */
@@ -186,6 +198,10 @@ export class OutsideView {
       if (!hand.ray) continue;
       const origin = hand.worldFromRay.p;
       lines.segment(origin, pose.transformPoint(hand.worldFromRay, [0, 0, -1.6]), RAY, RAY_FAR);
+    }
+    if (scene.worldFromGaze) {
+      const gaze = scene.worldFromGaze;
+      lines.segment(gaze.p, pose.transformPoint(gaze, [0, 0, -1.6]), RAY, RAY_FAR);
     }
     if (this.trail.length > 1) {
       for (let i = 0; i + 1 < this.trail.length; i++) {

@@ -16,6 +16,7 @@ node dist/cli.mjs screenshot --out view.png               # --view wearer | app 
 node dist/cli.mjs click --pixel 480,520                   # pull the trigger on what is seen at that pixel of the picture
 node dist/cli.mjs look --yaw 30                           # degrees; positive turns left
 node dist/cli.mjs click --target 0,1.3,-1                 # or aim at a point: metres, in the page's WebXR reference space
+node dist/cli.mjs set_input --input hands                 # or gaze-pinch (also: open --input hands): the same commands pinch
 node dist/cli.mjs status                                  # JSON: session, head, hands, timing
 node dist/cli.mjs close
 ```
@@ -43,8 +44,14 @@ node dist/cli.mjs close
 - Commands belong to the project folder they are run in (the nearest with a `.git` or a
   `package.json`), each with a browser of its own. `--session <name>` (or `UNWORN_SESSION`) names
   one instead: needed only for two agents in the same folder.
-- `screenshot --view outside` shows the simulated room, the wearer and the controllers from above,
-  and nothing of what the page draws.
+- `screenshot --view outside` shows the simulated room, the wearer and their controllers or hands
+  from above, and nothing of what the page draws.
+- The headset's input is `controllers` (the default), `hands` or `gaze-pinch` (`open --input`, or
+  `set_input` later). `click`, `press` and `release` do the right thing on each: the trigger, a
+  pinch aimed with the hand's ray, or a pinch aimed with the eyes. `hand_shape` and `look_eyes` set
+  a hand's shape and where the eyes look; `status` says what each hand holds and whether the
+  headset tracks it. A hand is tracked only while the tracking cameras see it, and a result's
+  `note` says when it is not. [docs/hand-input.md](docs/hand-input.md) says what a page receives.
 
 [docs/driving.md](docs/driving.md) is the full guide.
 

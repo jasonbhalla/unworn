@@ -69,7 +69,13 @@ export const IMAGE_FEATURE_PIXEL_NOISE = 0.3;
 export interface WearerInView {
   /** Where the body stands, which way the torso faces, and the height of the eyes. */
   torso: { x: number; z: number; yaw: number; eyeHeight: number };
-  hands: { name: Handedness; worldFromGrip: Pose; worldFromRay: Pose }[];
+  /** A hand with `joints` is empty: its 25 joints, wrist first, and how thick the hand is at each. */
+  hands: {
+    name: Handedness;
+    worldFromGrip: Pose;
+    worldFromRay: Pose;
+    joints?: { worldFromJoint: readonly Pose[]; radii: readonly number[] };
+  }[];
 }
 
 /** One exposure of the tracking cameras: everything a picture of it is drawn from. All of it is truth. */
@@ -304,7 +310,12 @@ export class TrackingSensors {
       torso: { x: stance.x, z: stance.z, yaw: stance.torsoYaw, eyeHeight: stance.eyeHeight },
       hands: (['left', 'right'] as const).map((name) => {
         const state = hands.state(name);
-        return { name, worldFromGrip: state.worldFromGrip, worldFromRay: state.worldFromRay };
+        return {
+          name,
+          worldFromGrip: state.worldFromGrip,
+          worldFromRay: state.worldFromRay,
+          joints: state.holding === 'nothing' ? hands.joints(name) : undefined,
+        };
       }),
     };
   }

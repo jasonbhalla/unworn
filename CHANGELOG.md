@@ -61,6 +61,26 @@ versions will follow [Semantic Versioning](https://semver.org/) once there is a 
 
 ### Added
 
+- Hands as input. `install({ input: 'hands' })`, `data-input="hands"` or `unworn open --input hands`:
+  the wearer's hands are empty and the headset tracks them. Each is a `tracked-pointer` input
+  source with the profiles `generic-hand` and `generic-hand-select`, a ray along the index finger,
+  a grip in the palm, a gamepad of one button, `select` events from a pinch of thumb and index
+  finger and, for a session granted `hand-tracking`, the 25 joints of the WebXR Hand Input Module
+  with their radii. A hand the tracking cameras do not see is not tracked: its poses are `null`.
+- The eyes and a pinch as input (`input: 'gaze-pinch'`): no input source until a pinch, then a
+  `transient-pointer` for as long as it lasts, its ray from between the eyes to where they looked
+  when it began, fixed in the pinching hand. With `hand-tracking` the two hands come first in
+  `inputSources`, for their poses only.
+- The simulated wearer has hands with joints and five shapes (open, relaxed, pinch, point, fist)
+  and eyes with a line of sight. The headset has a hand tracker and an eye tracker, both labelled
+  stand-ins.
+- Commands `hand_shape`, `look_eyes` and `set_input`. `click`, `press`, `release`, `point`, `reach`
+  and `rest_hand` work with every input, and `status` reports `input`, `eyes`, and for each hand
+  `holds`, `shape`, `tracked` and `pinching`.
+- The outside view draws empty hands joint by joint, and the eyes' line of sight on a device whose
+  input is the eyes and a pinch. The headset's tracking cameras see the empty hands too.
+- `docs/hand-input.md`: what is modelled, what a page receives for each input, and the source of
+  every rule.
 - Tracking camera pictures. With `features: 'images'` (an option of `install()`,
   `data-features="images"` on the script tag, `--features images` of `unworn open`, "Own tracker,
   from camera pictures" in the explorer's Head tracking menu or `?tracker=vio&features=images`),

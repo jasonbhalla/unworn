@@ -421,6 +421,27 @@ sensor's field of view and pose instead of an image lined up with the view.
 
 When the image is lined up with the view, `projectionMatrix` and `transform` are the view's own.
 
+### The simulated headset's input
+
+`HeadsetRuntime` gives a page one of three kinds of input, by what the headset was made with
+(`install({ input })`, `unworn open --input`):
+
+- `controllers` (the default): two `tracked-pointer` sources with `xr-standard` gamepads.
+  `hand-tracking` is not among the device's features.
+- `hands`: two `tracked-pointer` sources with the profiles `generic-hand` and
+  `generic-hand-select`, a ray along the index finger, a grip in the palm, a gamepad of one
+  button, and `select` from a pinch of thumb and index finger. With `hand-tracking` granted,
+  `hand` has the 25 joints. A hand the tracking cameras do not see keeps its source, with `null`
+  poses.
+- `gaze-pinch`: no source until a pinch, then a `transient-pointer` for as long as it lasts, its
+  ray from between the eyes to where they looked when it began, fixed in the grip at the pinching
+  fingers. With `hand-tracking` granted, the two hands come first in `inputSources`, for their
+  poses only.
+
+The joints and the line of sight come from labelled stand-ins: the true hand, while a tracking
+camera sees more than half of its joints, and the true eyes. [hand-input.md](hand-input.md) gives
+every property, the source of each rule, and what is not modelled.
+
 ### The simulated headset's depth
 
 The mixed-reality headset has a depth sensor with each of its see-through cameras, and
@@ -589,6 +610,10 @@ the lining up.
   browser's `Gamepad`, `GamepadButton` and `GamepadHapticActuator` globals are left alone.
 - **`depthNear` and `depthFar`** are limited only by `depthNear ≥ 0`; `inlineVerticalFieldOfView`
   is kept within 0.01–3.13 rad.
+- **An action of a source that stays listed cannot be cancelled.** A runtime tells the layer only
+  whether an input source is selecting, so a `selectend` without a `select` comes only when the
+  source is removed. The simulated headset therefore completes the select of a hand that it loses
+  in the middle of a pinch.
 - **Objects come from the realm that loaded the layer.** Installed into another window (an
   iframe), `error instanceof DOMException` and similar checks made in that window see objects of
   the installing realm.
@@ -613,6 +638,11 @@ with the command-line tool's commands. The pages, the tests and what they found 
 | A-Frame 1.8.0     | VR and AR sessions from its own buttons, on `local-floor`; the scene in both eyes; a click through `cursor="rayOrigin: xrselect"`; `ar-hit-test` placing a thing on the floor; `hide-on-enter-ar`.                                                                                                                                                                                                      | `laser-controls` do not take up a controller that has only generic profiles, as the simulated ones do ([why](../compat/README.md#what-does-not-work)). Hand tracking, anchors, DOM overlay and layers: not checked.                                                                                                         |
 | Babylon.js 9.40.0 | VR and AR sessions from the button of `createDefaultXRExperienceAsync()`, on `local-floor`; the scene in both eyes; controllers with trigger, squeeze and thumbstick, held where the hands are; pointer selection; teleportation (an offset reference space); `WebXRHitTest`; `WebXRDepthSensing` in script, and as a texture that hides what is behind the room; the end of the session by the device. | Hand tracking (the feature does not attach: the device grants no `hand-tracking`), near interaction, anchors, plane detection, DOM overlay, layers, WebGPU: not checked.                                                                                                                                                    |
 | PlayCanvas 2.25.0 | VR and AR sessions from `camera.camera.startXr()`, on `local-floor`, with a WebGL 2 device; the scene in both eyes; the input sources of `app.xr.input` with their grip, ray, select and squeeze events and gamepad; picking along an input source's ray; `app.xr.hitTest`; depth sensing in script (`getDepth()`), and as a texture read by the shader of PlayCanvas's manual; the end of the session. | In AR, a canvas without an alpha channel (`new pc.Application(canvas)`) hides the room ([why](../compat/README.md#what-does-not-work)). Hands, anchors, plane and mesh detection, light estimation, image tracking, DOM overlay, camera access, a WebGPU device, and the XR scripts that ship with the engine: not checked. |
+
+The three pages were run with the headset's default input, two controllers, which grants no
+`hand-tracking`. None of them has been run with hands or with the eyes and a pinch
+(`--input hands`, `--input gaze-pinch`) yet; three.js r188 has, in
+[`cli/hands.browser.ts`](../cli/hands.browser.ts).
 
 `<model-viewer>` and the Immersive Web samples have not been run against it yet.
 

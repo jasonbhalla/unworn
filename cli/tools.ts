@@ -15,6 +15,7 @@ import { commands } from '../src/control/commands.js';
 import { s, validate, type ObjectSchema, type Schema } from '../src/control/schema.js';
 import {
   DEVICES,
+  INPUTS,
   type AnimationRequest,
   type LogEntry,
   type OpenOptions,
@@ -107,6 +108,11 @@ const browserTools: ToolSpec[] = [
           '"stand-in": the page is given the exact pose of the head. "vio": the pose comes from the headset\'s own tracker, working from simulated cameras and an inertial sensor, with the small errors that brings.',
           ['stand-in', 'vio'],
           'stand-in',
+        ),
+        input: s.choice(
+          'The kind of input the device has. "controllers": a controller in each hand. "hands": empty hands that the headset tracks; the page gets each as an input source that points a ray and selects by pinching, with its 25 joints if it asks for "hand-tracking". "gaze-pinch": the eyes aim and a pinch selects; the page gets an input source only while a pinch lasts ("transient-pointer"). "click" does the right thing on each. "set_input" changes it later.',
+          INPUTS,
+          'controllers',
         ),
         features: s.choice(
           'With tracking "vio", where the tracker gets the points it follows. "emulated": from a stand-in for its cameras, which projects points of the room. "images": its tracking cameras take pictures of the room and the tracker finds the points in them, as on a device; slower, and a run then repeats exactly on one machine but not from one graphics card to another.',
@@ -317,6 +323,7 @@ export const GUIDE = [
   'Unworn is an AR/VR headset simulated in software. These tools open a web page in headless Chrome with that headset as its WebXR device, so a WebXR app can be run, driven and looked at with no hardware.',
   'A typical run: "open" the page, "enter_xr", then "look", "walk", "point", "click" as the wearer would, "screenshot" to see the result and "status" to read it as numbers, and "close" at the end.',
   'To aim a controller at something the wearer sees, give "point" or "click" a pixel of the "screenshot" of their view: no coordinates are needed.',
+  'The device has controllers unless "open" is given input: "hands" (empty hands that the headset tracks, which point a ray and select by pinching) or "gaze-pinch" (the eyes aim and a pinch selects). "click", "press" and "release" act through whichever input the device has, so the same steps test a page with all three; "status" says which it is, and "set_input" changes it.',
   'Lengths are metres and angles are degrees. Points are given in the WebXR reference space the page draws in (usually "local-floor": the origin on the floor where the wearer stood when the session began, −Z the way they faced, +Y up, +X to the right) unless "space" says otherwise. These are the coordinates in which the page is given the head and the controllers; an app that moves its camera rig within its scene has other coordinates there.',
   'On a device that sees the room, "room" lists the surfaces of the simulated room, and "status" and the tools that move the head say what of it is in the middle of the wearer\'s view ("gaze"): hold what an AR app places against them.',
   'To see a motion and not only where it ended, record it: "record_start", the tools that move the wearer, then "record_stop", which returns a film strip (frames of the run side by side, each marked with its time) and saves the run where "out" says: a video (.webm), or an animated picture (.webp) that a pull request or a README shows moving.',
@@ -394,6 +401,7 @@ export class Toolbox {
       url: a.url,
       device: a.device,
       tracking: a.tracking,
+      input: a.input,
       features: a.features,
       clock: a.clock,
       seed: a.seed,

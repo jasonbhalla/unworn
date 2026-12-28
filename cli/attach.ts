@@ -37,7 +37,15 @@ export interface DriverPage {
 /** The choices of `HeadsetPage.open` that are about the headset, not about the browser. */
 export interface AttachOptions extends Pick<
   OpenOptions,
-  'device' | 'tracking' | 'features' | 'clock' | 'seed' | 'renderScale' | 'depthTexture' | 'bundle'
+  | 'device'
+  | 'tracking'
+  | 'features'
+  | 'input'
+  | 'clock'
+  | 'seed'
+  | 'renderScale'
+  | 'depthTexture'
+  | 'bundle'
 > {
   /**
    * For a browser with a window, to watch: show the wearer's view over the
@@ -108,6 +116,7 @@ export async function attach(
     device: options.device ?? 'mixed-reality',
     tracking: options.tracking ?? 'stand-in',
     features: options.features ?? 'emulated',
+    input: options.input ?? 'controllers',
     clock: options.clock ?? 'manual',
     seed: options.seed ?? 1,
     renderScale: options.renderScale ?? 1,

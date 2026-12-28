@@ -1,0 +1,134 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>A three.js app that draws hands</title>
+    <!-- The test serves the three.js of this repository's own node_modules under /three/. -->
+    <script type="importmap">
+      {
+        "imports": {
+          "three": "/three/build/three.module.js",
+          "three/addons/": "/three/examples/jsm/"
+        }
+      }
+    </script>
+  </head>
+  <body>
+    <!--
+      An ordinary three.js WebXR app with nothing of Unworn in it, for the tests of hands as
+      input: hands drawn with three.js's own XRHandModelFactory in its "spheres" form, which
+      needs no model file, and the events three.js makes of them. It asks for "hand-tracking"
+      (not with ?joints=no in the address) and makes four controllers, as an app does that
+      expects two hands and two pinches at once. What three.js makes of the device is kept in
+      window.app for a test to read.
+    -->
+    <script type="module">
+      import * as THREE from 'three';
+      import { XRButton } from 'three/addons/webxr/XRButton.js';
+      import { XRHandModelFactory } from 'three/addons/webxr/XRHandModelFactory.js';
+
+      const app = (window.app = { frames: 0, events: [], controllers: [], hands: [] });
+      const wantsJoints = new URLSearchParams(location.search).get('joints') !== 'no';
+
+      const scene = new THREE.Scene();
+      const camera = new THREE.PerspectiveCamera(60, innerWidth / innerHeight, 0.05, 50);
+      const renderer = new THREE.WebGLRenderer({ alpha: true });
+      renderer.setSize(innerWidth, innerHeight);
+      renderer.xr.enabled = true;
+      renderer.xr.setReferenceSpaceType('local-floor');
+      document.body.append(renderer.domElement);
+      document.body.append(
+        XRButton.createButton(renderer, {
+          optionalFeatures: wantsJoints ? ['local-floor', 'hand-tracking'] : ['local-floor'],
+        }),
+      );
+      scene.add(new THREE.HemisphereLight(0xffffff, 0x8899aa, 3));
+      // Something to point at: a red block ahead, at eye height.
+      const block = new THREE.Mesh(
+        new THREE.BoxGeometry(0.5, 0.5, 0.5),
+        new THREE.MeshBasicMaterial({ color: 0xff0000 }),
+      );
+      block.position.set(0, 1.6, -1.5);
+      scene.add(block);
+
+      const factory = new XRHandModelFactory();
+      const models = [];
+      const numbers = (v) => [v.x, v.y, v.z];
+      for (const index of [0, 1, 2, 3]) {
+        const controller = renderer.xr.getController(index);
+        scene.add(controller);
+        let source = null;
+        controller.addEventListener('connected', (event) => {
+          source = event.data;
+          app.events.push({
+            type: 'connected',
+            index,
+            mode: source.targetRayMode,
+            hand: source.handedness,
+            hasHand: !!source.hand,
+          });
+        });
+        controller.addEventListener('disconnected', () => {
+          app.events.push({ type: 'disconnected', index });
+          source = null;
+        });
+        for (const type of ['selectstart', 'select', 'selectend']) {
+          controller.addEventListener(type, () => {
+            // The ray as three.js holds it for this controller, in the scene's coordinates.
+            const origin = new THREE.Vector3().setFromMatrixPosition(controller.matrixWorld);
+            const direction = new THREE.Vector3(0, 0, -1).transformDirection(
+              controller.matrixWorld,
+            );
+            app.events.push({
+              type,
+              index,
+              mode: source?.targetRayMode,
+              origin: numbers(origin),
+              direction: numbers(direction),
+            });
+          });
+        }
+        app.controllers.push(() => ({ visible: controller.visible, mode: source?.targetRayMode }));
+
+        // The first two are also asked for as hands, and drawn as spheres at the joints.
+        if (index < 2) {
+          const hand = renderer.xr.getHand(index);
+          const model = factory.createHandModel(hand);
+          hand.add(model);
+          scene.add(hand);
+          models.push(model);
+          for (const type of ['pinchstart', 'pinchend']) {
+            hand.addEventListener(type, (event) => {
+              app.events.push({ type, index, hand: event.handedness });
+            });
+          }
+          app.hands.push(() => {
+            const joints = Object.values(hand.joints);
+            const tip = hand.joints['index-finger-tip'];
+            return {
+              visible: hand.visible,
+              joints: joints.length,
+              jointsVisible: joints.filter((joint) => joint.visible).length,
+              radii: joints.filter((joint) => joint.jointRadius > 0).length,
+              indexTip: tip ? numbers(tip.position) : null,
+              // How many spheres three.js draws for this hand.
+              spheres: model.motionController?.handMesh?.count ?? null,
+              model: model.motionController?.constructor.name ?? null,
+            };
+          });
+        }
+      }
+
+      renderer.setAnimationLoop(() => {
+        if (renderer.xr.isPresenting) app.frames++;
+        renderer.render(scene, camera);
+      });
+      // What a test reads: the state of the controllers and hands now.
+      app.read = () => ({
+        frames: app.frames,
+        controllers: app.controllers.map((state) => state()),
+        hands: app.hands.map((state) => state()),
+      });
+    </script>
+  </body>
+</html>

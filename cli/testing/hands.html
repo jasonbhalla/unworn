@@ -1,0 +1,263 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>A small WebXR app that uses hands</title>
+  </head>
+  <body>
+    <!--
+      A WebXR app with no library and nothing of Unworn in it, for the tests of hands as input.
+      It asks for "hand-tracking" (not with ?joints=no in the address), draws three coloured cubes
+      at eye height around the place the session starts (red ahead, green to the left, blue to the
+      right) and a small yellow cube at every joint of every hand it is given, and keeps what the
+      device tells it in window.app for a test to read:
+
+        app.changes   every inputsourceschange: what was added and what was removed
+        app.events    every selectstart, select, selectend and squeeze*: the source's kind and
+                      hand, and its ray and grip in the frame of the event
+                      (both carry "seq", which counts the two kinds of entry in one order)
+        app.sources   the input sources of the last frame, with their rays, grips and buttons
+        app.hands     for each hand of the last frame: the joints read with getJointPose, with
+                      fillPoses and with fillJointRadii
+    -->
+    <button id="vr">Enter VR</button>
+    <button id="ar">Start AR</button>
+    <canvas id="canvas" width="64" height="64"></canvas>
+    <script>
+      const app = (window.app = {
+        mode: null,
+        frames: 0,
+        features: [],
+        changes: [],
+        events: [],
+        sources: [],
+        hands: {},
+        head: null,
+      });
+      const cubes = [
+        { at: [0, 1.6, -1.5], size: 0.25, color: [1, 0, 0, 1] },
+        { at: [-1.5, 1.6, 0], size: 0.25, color: [0, 1, 0, 1] },
+        { at: [1.5, 1.6, 0], size: 0.25, color: [0, 0, 1, 1] },
+      ];
+      const wantsJoints = new URLSearchParams(location.search).get('joints') !== 'no';
+
+      const gl = document.getElementById('canvas').getContext('webgl2', { xrCompatible: true });
+      const shader = (type, source) => {
+        const s = gl.createShader(type);
+        gl.shaderSource(s, source);
+        gl.compileShader(s);
+        return s;
+      };
+      const program = gl.createProgram();
+      gl.attachShader(
+        program,
+        shader(
+          gl.VERTEX_SHADER,
+          `#version 300 es
+           in vec3 position; uniform mat4 projection, view; uniform vec3 at; uniform float size;
+           void main() { gl_Position = projection * view * vec4(position * size + at, 1.0); }`,
+        ),
+      );
+      gl.attachShader(
+        program,
+        shader(
+          gl.FRAGMENT_SHADER,
+          `#version 300 es
+           precision mediump float; uniform vec4 color; out vec4 result;
+           void main() { result = color; }`,
+        ),
+      );
+      gl.linkProgram(program);
+      // A cube of side 2 about the origin: two triangles a face.
+      const corners = [];
+      for (const [a, b, c] of [
+        [0, 1, 2],
+        [1, 2, 0],
+        [2, 0, 1],
+      ]) {
+        for (const side of [-1, 1]) {
+          for (const [u, v] of [
+            [-1, -1],
+            [1, -1],
+            [1, 1],
+            [-1, -1],
+            [1, 1],
+            [-1, 1],
+          ]) {
+            const p = [0, 0, 0];
+            p[a] = side;
+            p[b] = u;
+            p[c] = v;
+            corners.push(...p);
+          }
+        }
+      }
+      gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer());
+      gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(corners), gl.STATIC_DRAW);
+      const position = gl.getAttribLocation(program, 'position');
+      gl.enableVertexAttribArray(position);
+      gl.vertexAttribPointer(position, 3, gl.FLOAT, false, 0, 0);
+
+      // A pose as plain numbers: where it is, the way its −Z points and the way its −Y points.
+      const plain = (pose) => {
+        if (!pose) return null;
+        const m = pose.transform.matrix;
+        return {
+          position: [m[12], m[13], m[14]],
+          forward: [-m[8], -m[9], -m[10]],
+          down: [-m[4], -m[5], -m[6]],
+          emulated: pose.emulatedPosition,
+        };
+      };
+      const describe = (source) => ({
+        mode: source.targetRayMode,
+        hand: source.handedness,
+        profiles: [...source.profiles],
+        hasHand: source.hand !== null && source.hand !== undefined,
+        hasGrip: source.gripSpace !== null,
+        gamepad: source.gamepad
+          ? {
+              mapping: source.gamepad.mapping,
+              buttons: source.gamepad.buttons.map((b) => ({ value: b.value, pressed: b.pressed })),
+              axes: [...source.gamepad.axes],
+            }
+          : null,
+      });
+
+      async function start(mode) {
+        const session = await navigator.xr.requestSession(mode, {
+          optionalFeatures: wantsJoints ? ['local-floor', 'hand-tracking'] : ['local-floor'],
+        });
+        app.mode = mode;
+        app.features = [...(session.enabledFeatures ?? [])];
+        await gl.makeXRCompatible();
+        session.updateRenderState({ baseLayer: new XRWebGLLayer(session, gl) });
+        const space = await session.requestReferenceSpace('local-floor');
+
+        // The objects the page was given, to tell whether a source is the same one as before.
+        const known = [];
+        let seq = 0;
+        const number = (source) => {
+          if (!known.includes(source)) known.push(source);
+          return known.indexOf(source);
+        };
+        session.addEventListener('inputsourceschange', (event) => {
+          app.changes.push({
+            seq: seq++,
+            added: event.added.map((s) => ({ ...describe(s), object: number(s) })),
+            removed: event.removed.map((s) => ({ ...describe(s), object: number(s) })),
+            // What the session lists at the moment the event is heard.
+            listed: [...session.inputSources].map((s) => s.targetRayMode),
+          });
+        });
+        for (const type of [
+          'selectstart',
+          'select',
+          'selectend',
+          'squeezestart',
+          'squeeze',
+          'squeezeend',
+        ]) {
+          session.addEventListener(type, (event) => {
+            const source = event.inputSource;
+            app.events.push({
+              seq: seq++,
+              type,
+              mode: source.targetRayMode,
+              hand: source.handedness,
+              object: number(source),
+              listed: [...session.inputSources].includes(source),
+              ray: plain(event.frame.getPose(source.targetRaySpace, space)),
+              grip: source.gripSpace ? plain(event.frame.getPose(source.gripSpace, space)) : null,
+            });
+          });
+        }
+        session.addEventListener('end', () => (app.mode = null));
+
+        const opaque = mode === 'immersive-vr';
+        const jointPoses = new Float32Array(16 * 25);
+        const jointRadii = new Float32Array(25);
+        session.requestAnimationFrame(function draw(time, frame) {
+          session.requestAnimationFrame(draw);
+          const pose = frame.getViewerPose(space);
+          if (!pose) return;
+          app.frames++;
+          const p = pose.transform.position;
+          app.head = [p.x, p.y, p.z];
+
+          const joints = [];
+          app.hands = {};
+          app.sources = [...session.inputSources].map((source) => {
+            const about = {
+              ...describe(source),
+              object: number(source),
+              ray: plain(frame.getPose(source.targetRaySpace, space)),
+              grip: source.gripSpace ? plain(frame.getPose(source.gripSpace, space)) : null,
+            };
+            const hand = source.hand;
+            if (hand) {
+              // The three ways the Hand Input Module gives to read a hand.
+              const spaces = [...hand.values()];
+              const one = spaces.map((joint) => frame.getJointPose(joint, space));
+              const posesFilled = frame.fillPoses(spaces, space, jointPoses);
+              const radiiFilled = frame.fillJointRadii(spaces, jointRadii);
+              app.hands[source.handedness] = {
+                size: hand.size,
+                names: [...hand.keys()],
+                jointNames: spaces.map((joint) => joint.jointName),
+                byName: hand.get('index-finger-tip') === spaces[9],
+                poses: one.every((j) => j) ? one.map(plain) : null,
+                some: one.some((j) => j),
+                radii: one.map((j) => (j ? j.radius : null)),
+                posesFilled,
+                filled: posesFilled
+                  ? spaces.map((_, i) => [...jointPoses.subarray(16 * i + 12, 16 * i + 15)])
+                  : null,
+                radiiFilled,
+                filledRadii: [...jointRadii],
+              };
+              for (const j of one) if (j) joints.push([j.transform.position, j.radius]);
+            }
+            return about;
+          });
+
+          const layer = session.renderState.baseLayer;
+          gl.bindFramebuffer(gl.FRAMEBUFFER, layer.framebuffer);
+          gl.clearColor(0, 0, 0, opaque ? 1 : 0);
+          gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+          gl.enable(gl.DEPTH_TEST);
+          gl.useProgram(program);
+          for (const view of pose.views) {
+            const port = layer.getViewport(view);
+            gl.viewport(port.x, port.y, port.width, port.height);
+            gl.uniformMatrix4fv(
+              gl.getUniformLocation(program, 'projection'),
+              false,
+              view.projectionMatrix,
+            );
+            gl.uniformMatrix4fv(
+              gl.getUniformLocation(program, 'view'),
+              false,
+              view.transform.inverse.matrix,
+            );
+            for (const cube of cubes) {
+              gl.uniform3fv(gl.getUniformLocation(program, 'at'), cube.at);
+              gl.uniform1f(gl.getUniformLocation(program, 'size'), cube.size);
+              gl.uniform4fv(gl.getUniformLocation(program, 'color'), cube.color);
+              gl.drawArrays(gl.TRIANGLES, 0, 36);
+            }
+            // The hands: a yellow cube at each joint, as large as the joint.
+            gl.uniform4fv(gl.getUniformLocation(program, 'color'), [1, 1, 0, 1]);
+            for (const [at, radius] of joints) {
+              gl.uniform3fv(gl.getUniformLocation(program, 'at'), [at.x, at.y, at.z]);
+              gl.uniform1f(gl.getUniformLocation(program, 'size'), radius);
+              gl.drawArrays(gl.TRIANGLES, 0, 36);
+            }
+          }
+        });
+      }
+      document.getElementById('vr').addEventListener('click', () => start('immersive-vr'));
+      document.getElementById('ar').addEventListener('click', () => start('immersive-ar'));
+    </script>
+  </body>
+</html>

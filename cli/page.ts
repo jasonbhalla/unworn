@@ -25,6 +25,7 @@ export type {
 } from './controls.js';
 
 export const DEVICES = ['mixed-reality', 'virtual-reality', 'glasses'] as const;
+export const INPUTS = ['controllers', 'hands', 'gaze-pinch'] as const;
 
 export interface OpenOptions extends LaunchOptions {
   /** The page to open. */
@@ -33,6 +34,11 @@ export interface OpenOptions extends LaunchOptions {
   device?: (typeof DEVICES)[number];
   /** `'stand-in'` (default): the page gets exact poses. `'vio'`: the headset's own tracker. */
   tracking?: 'stand-in' | 'vio';
+  /**
+   * The kind of input the device has: `'controllers'` (default), `'hands'` (tracked hands that
+   * point and pinch) or `'gaze-pinch'` (the eyes aim, a pinch selects).
+   */
+  input?: (typeof INPUTS)[number];
   /**
    * With `tracking: 'vio'`: `'emulated'` (default), the points the tracker
    * follows come from a stand-in for its cameras; `'images'`, it finds them in
@@ -154,6 +160,7 @@ export class HeadsetPage extends HeadsetControls {
       const settings = {
         device: options.device ?? 'mixed-reality',
         tracking: options.tracking ?? 'stand-in',
+        input: options.input ?? 'controllers',
         features: options.features ?? 'emulated',
         clock: options.clock ?? 'manual',
         seed: options.seed ?? 1,

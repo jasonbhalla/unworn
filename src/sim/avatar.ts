@@ -28,6 +28,13 @@ export interface AvatarMeshes {
   controllerHandle: WorldMesh;
   /** A controller's front, in the ray frame: the ray leaves from its origin. */
   controllerFront: WorldMesh;
+  /**
+   * The pieces of an empty hand, drawn from its joints: a bone (a rod like `limb`), a ball of
+   * radius 1 for a joint, and the palm in the frame of the wrist joint.
+   */
+  bone: WorldMesh;
+  joint: WorldMesh;
+  palm: WorldMesh;
   /** Eye height the body was built for, m. */
   eyeHeight: number;
 }
@@ -155,6 +162,20 @@ export function createAvatar(eyeHeight = 1.62): AvatarMeshes {
     { segments: 12 },
   );
   const hand = new MeshBuilder().ellipsoid([0, 0, 0], [0.026, 0.04, 0.05], skin, 12);
+  const bone = new MeshBuilder().revolve(
+    [0, 0, 0],
+    [
+      [0, 0],
+      [1, 0],
+      [1, 1],
+      [0, 1],
+    ],
+    skin,
+    { segments: 8 },
+  );
+  const joint = new MeshBuilder().ellipsoid([0, 0, 0], [1, 1, 1], skin, 8);
+  // From the wrist to the knuckles, as thick as the hand.
+  const palm = new MeshBuilder().ellipsoid([0.002, -0.002, -0.056], [0.04, 0.013, 0.05], skin, 12);
 
   const dark: Material = { texture: 'ceramic', tint: [0.16, 0.17, 0.19] };
   const controllerHandle = new MeshBuilder().box([0, 0, 0.005], [0.034, 0.036, 0.12], dark);
@@ -168,6 +189,9 @@ export function createAvatar(eyeHeight = 1.62): AvatarMeshes {
     hand: hand.build(),
     controllerHandle: controllerHandle.build(),
     controllerFront: controllerFront.build(),
+    bone: bone.build(),
+    joint: joint.build(),
+    palm: palm.build(),
     eyeHeight,
   };
 }

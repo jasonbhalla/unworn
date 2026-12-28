@@ -19,6 +19,11 @@
  * is what the sensor measured, noise and missing readings included, and it is
  * as old as the camera frame; the WebXR layer brings it into the page's views.
  *
+ * Input comes in three kinds, by what the headset was made with
+ * (`Headset.input`): controllers, hands, or the eyes and a pinch. What the
+ * page is given for each, and where each choice comes from, is in
+ * docs/hand-input.md.
+ *
  * No GPU here: the picture is taken by the `capture` function given to the
  * constructor (in a browser, one that calls `HeadsetView.setAppImage`), so the
  * rest can be run and tested in Node.
@@ -46,6 +51,7 @@ import type {
   XRRuntime,
   XRSessionMode,
 } from '../webxr/runtime.js';
+import type { HandInputState } from './hand-input.js';
 import type { AppClient, AppFrame, Headset } from './headset.js';
 
 /** WebXR input profile names for the controllers, most specific first. */
@@ -54,6 +60,15 @@ export const CONTROLLER_PROFILES = [
   'generic-trigger-squeeze',
   'generic-trigger',
 ] as const;
+
+/**
+ * WebXR input profile names for a hand, most specific first. The WebXR Hand
+ * Input Module requires `generic-hand-select`
+ * (https://www.w3.org/TR/webxr-hand-input-1/#xrinputsource-interface); the
+ * input profiles registry lists `generic-hand` with it as its fallback
+ * (https://github.com/immersive-web/webxr-input-profiles/tree/main/packages/registry/profiles/generic).
+ */
+export const HAND_PROFILES = ['generic-hand', 'generic-hand-select'] as const;
 
 export interface HeadsetRuntimeOptions {
   /**
@@ -103,6 +118,8 @@ export class HeadsetRuntime implements XRRuntime, AppClient {
   /** The app frame the page is drawing now, while its callbacks run. */
   private drawing: AppFrame | null = null;
   private passthroughBefore = true;
+  /** True while the session under way was granted `'hand-tracking'`: its hands come with joints. */
+  private jointsGranted = false;
   private readonly options: Required<
     Pick<HeadsetRuntimeOptions, 'appTiming' | 'now' | 'depthTexture'>
   > &
@@ -147,7 +164,19 @@ export class HeadsetRuntime implements XRRuntime, AppClient {
   }
 
   supportedFeatures(mode: XRSessionMode): ReadonlySet<string> {
-    return this.sensesDepth(mode) ? FEATURES_WITH_DEPTH : FEATURES;
+    const features = this.sensesDepth(mode) ? FEATURES_WITH_DEPTH : FEATURES;
+    // A device that goes by the hands can give their joints; one with controllers does not look.
+    return this.headset.input === 'controllers'
+      ? features
+      : new Set([...features, 'hand-tracking']);
+  }
+
+  /**
+   * True while a session runs that was granted `'hand-tracking'`. A session is granted it only if
+   * the device's input was hands (or the eyes and a pinch) when it was asked for.
+   */
+  get handJointsGranted(): boolean {
+    return this.mode !== null && this.jointsGranted;
   }
 
   /**
@@ -310,11 +339,12 @@ export class HeadsetRuntime implements XRRuntime, AppClient {
   startSession(
     mode: XRImmersiveSessionMode,
     hooks: RuntimeSessionHooks,
-    _info?: RuntimeSessionInfo,
+    info?: RuntimeSessionInfo,
   ): void {
     const h = this.headset;
     this.hooks = hooks;
     this.mode = mode;
+    this.jointsGranted = info?.features.includes('hand-tracking') ?? false;
     this.framesBegun = 0;
     this.framesSubmitted = 0;
 
@@ -394,6 +424,80 @@ export class HeadsetRuntime implements XRRuntime, AppClient {
   }
 
   private inputs(originFromLocal: Pose, tracked: boolean): RuntimeInput[] {
+    const kind = this.headset.input;
+    if (kind === 'controllers') return this.controllerInputs(originFromLocal, tracked);
+    const hands = (['left', 'right'] as const).map((hand) => this.headset.handInput.state(hand));
+    if (kind === 'hands') {
+      return hands.map((hand) => this.handInput(hand, originFromLocal, tracked, true));
+    }
+    // The eyes and a pinch. The page has no input source at all until a pinch begins. If it was
+    // granted the hands' joints, the two hands come first, for their poses only, and the pinches
+    // after them: the order WebKit describes for visionOS (see docs/hand-input.md).
+    const inputs: RuntimeInput[] = this.jointsGranted
+      ? hands.map((hand) => this.handInput(hand, originFromLocal, tracked, false))
+      : [];
+    for (const hand of hands) {
+      const { localFromPinch, pinchFromGaze } = hand;
+      if (!tracked || !hand.pinching || !localFromPinch || !pinchFromGaze) continue;
+      const originFromPinch = pose.compose(originFromLocal, localFromPinch);
+      inputs.push({
+        // A new source for every pinch.
+        id: `pinch-${hand.hand}-${hand.pinches}`,
+        handedness: hand.hand,
+        targetRayMode: 'transient-pointer',
+        profiles: [],
+        // Where the eyes looked when the pinch began, carried along by the hand since.
+        originFromTargetRay: pose.compose(originFromPinch, pinchFromGaze),
+        originFromGrip: originFromPinch,
+        gamepad: null,
+        hand: null,
+        selecting: true,
+        squeezing: false,
+      });
+    }
+    return inputs;
+  }
+
+  /**
+   * A hand as an input source that stays: a pointer with a ray and a grip, and the joints for a
+   * page that was granted them. `selects` is false for a hand that is there for its pose only.
+   */
+  private handInput(
+    hand: HandInputState,
+    originFromLocal: Pose,
+    tracked: boolean,
+    selects: boolean,
+  ): RuntimeInput {
+    // Hands are placed relative to the head, as controllers are: without a head pose they have none.
+    const seen = tracked && hand.tracked;
+    const place = (p: Pose | null) => (p && seen ? pose.compose(originFromLocal, p) : null);
+    const joints = hand.localFromJoint;
+    return {
+      id: `hand-${hand.hand}`,
+      handedness: hand.hand,
+      targetRayMode: 'tracked-pointer',
+      profiles: HAND_PROFILES,
+      originFromTargetRay: place(hand.localFromRay),
+      originFromGrip: place(hand.localFromGrip),
+      // One button, the pinch, as the registry lays out `generic-hand`; none for a hand that
+      // selects nothing.
+      gamepad: selects
+        ? {
+            buttons: [{ value: hand.pinch, pressed: hand.pinching, touched: hand.pinch > 0 }],
+            axes: [],
+          }
+        : null,
+      hand: {
+        // All joints or none: the page is never given part of a hand.
+        originFromJoint: hand.radii.map((_, i) => (joints && seen ? place(joints[i]) : null)),
+        radii: hand.radii,
+      },
+      selecting: selects && seen && hand.pinching,
+      squeezing: false,
+    };
+  }
+
+  private controllerInputs(originFromLocal: Pose, tracked: boolean): RuntimeInput[] {
     const tracker = this.headset.controllerTracker;
     return tracker.controllers.map((hand) => {
       const c = tracker.state(hand);

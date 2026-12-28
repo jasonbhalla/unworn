@@ -147,12 +147,13 @@ install({ device: 'mixed-reality' }); // or 'virtual-reality', or 'glasses'
 Press the page's own "START XR" button. The headset wakes the app for every frame with a predicted
 head pose, takes the picture it draws, and puts it through the same compositor, reprojection and
 lens as everything else; what you see is what the wearer would see through the lenses. Move the
-mouse to point the right controller and click for its trigger; right-drag or the arrow keys look
-around, W A S D walk, Esc ends the session. A mixed-reality headset offers `immersive-ar` and
-`immersive-vr`, with the app's picture laid over the camera video or over black; the glasses add
-its light to the room, inside their small field of view. In AR on the mixed-reality headset the
-example asks for depth sensing, and three.js hides the parts of its blocks that are behind or
-inside the room's furniture, going by what the simulated depth sensor measured.
+mouse to point the right controller and click for its trigger (with `install({ input: 'hands' })`
+the mouse points the right hand and a click pinches; with `'gaze-pinch'` the mouse turns the eyes);
+right-drag or the arrow keys look around, W A S D walk, Esc ends the session. A mixed-reality
+headset offers `immersive-ar` and `immersive-vr`, with the app's picture laid over the camera video
+or over black; the glasses add its light to the room, inside their small field of view. In AR on the
+mixed-reality headset the example asks for depth sensing, and three.js hides the parts of its blocks
+that are behind or inside the room's furniture, going by what the simulated depth sensor measured.
 
 `install()` returns the object that is also `window.unworn`: commands for a script
 (`await unworn.command('look', { yaw: 30 })`, `unworn.screenshot()`), the whole headset underneath
@@ -162,13 +163,18 @@ same frames every time. A page with no build step loads the same thing with one 
 `<script src="unworn.js"></script>`; `npm run build:lib` writes that file to `dist/`.
 
 What the app gets: both eyes' views and projection, `viewer`, `local`, `local-floor`,
-`bounded-floor` and `unbounded` reference spaces, two controllers with trigger, squeeze, thumbstick
-and buttons as `xr-standard` gamepads with `select` and `squeeze` events, hit tests against the
-room's floor, walls and table, and in AR on the mixed-reality headset the depth of the room (WebXR
-depth sensing, to read in script or in a shader), as its depth sensor measured it. Hit tests and
-controller poses come from the simulator's knowledge of the room and the hands (labelled stand-ins,
-until the headset maps the room and tracks its controllers itself). Not offered yet: hand tracking,
-anchors, planes, layers.
+`bounded-floor` and `unbounded` reference spaces, input of one of three kinds, chosen with
+`install({ input })` or `unworn open --input`: two controllers with trigger, squeeze, thumbstick and
+buttons as `xr-standard` gamepads with `select` and `squeeze` events (the default); tracked hands,
+each with the 25 joints of the WebXR Hand Input Module, a ray along the index finger and `select`
+from a pinch; or the eyes and a pinch, a `transient-pointer` that lasts as long as the pinch, with
+its ray where the eyes looked ([docs/hand-input.md](docs/hand-input.md) says where each rule comes
+from); hit tests against the room's floor, walls and table, and in AR on the mixed-reality headset
+the depth of the room (WebXR depth sensing, to read in script or in a shader), as its depth sensor
+measured it. Hit tests, controller poses, hand joints and the eyes' line of sight come from the
+simulator's knowledge of the room and the wearer (labelled stand-ins, until the headset maps the
+room and tracks controllers, hands and eyes itself); a hand is tracked only while the tracking
+cameras see it. Not offered yet: anchors, planes, layers.
 
 Checked with three.js r188, A-Frame 1.8.0, Babylon.js 9.40.0, PlayCanvas 2.25.0 and a page
 written straight against WebXR and WebGL, in Chrome. A page written with each of the three
@@ -233,7 +239,9 @@ What makes it fit for tests and agents:
 
 - **Click what you see.** `click --pixel 385,700` takes a pixel of the wearer's picture: the wearer
   holds the controller out along their line of sight through it, so its ray meets whatever is seen
-  there, at any distance. No coordinates, whatever the app does with its scene.
+  there, at any distance. No coordinates, whatever the app does with its scene. On a device with
+  hands the hand's ray is laid along that line and the hand pinches; on one with the eyes and a
+  pinch the eyes turn to what is seen there.
 - **Or give a point**, in the WebXR reference space the page draws in: the coordinates in which the
   page gets the head and the controllers, and those of its scene unless it moves its camera rig.
 - **The room is known.** On a device that sees the room, results say what of it is in the middle
@@ -356,18 +364,22 @@ to be.
       tracker in the headset's own camera images. To come: landmarks kept in a map so that the
       head holds still at rest and comes back to the same place (in progress), knowing when
       tracking is lost, tests on recorded data sets.
-- [ ] **WebXR device.** Done: the WebXR Device API with the gamepad, augmented-reality, hit-test
-      and hand-input modules, written from the specifications; the headset as its device; a
-      three.js example; a single file to load with one script tag; checked with A-Frame,
-      Babylon.js and PlayCanvas ([`compat/`](compat/README.md)). To come: a layer framebuffer with
-      an alpha channel of its own, checks against `<model-viewer>` and the Immersive Web samples,
-      hand input from the headset, anchors and planes.
+- [ ] **WebXR device.** Done: the WebXR Device API with the gamepad, augmented-reality, hit-test and
+      hand-input modules, written from the specifications; the headset as its device; hands, and the
+      eyes with a pinch, as input beside controllers ([docs/hand-input.md](docs/hand-input.md)); a
+      three.js example; a single file to load with one script tag; checked with A-Frame, Babylon.js
+      and PlayCanvas ([`compat/`](compat/README.md)). To come: a layer framebuffer with an alpha
+      channel of its own, checks against `<model-viewer>` and the Immersive Web samples, anchors and
+      planes.
 - [ ] **Automation.** Done: commands that move the head and hands, walk through the room and read
-      back what was shown, as a command-line tool, an MCP server, a library for Node test suites
-      and a page interface, driving headless Chrome with reproducible time; aiming a controller at
-      what is seen; what of the room the wearer is looking at; recording a run as a video, an
-      animated picture and a film strip. To come: a package on npm, rooms of your own.
-- [ ] **Room mapping** and **hand tracking.**
+      back what was shown, as a command-line tool, an MCP server, a library for Node test suites and
+      a page interface, driving headless Chrome with reproducible time; aiming a controller, a hand
+      or the eyes at what is seen; what of the room the wearer is looking at; recording a run as a
+      video, an animated picture and a film strip. To come: a package on npm, rooms of your own.
+- [ ] **Room mapping** and **hand tracking.** Done for hands: a skeleton of 25 joints with five
+      shapes, a stand-in tracker that gives the true joints while a tracking camera sees the hand,
+      and the pinch, ray and grip worked out from the joints. To come: finding the joints in the
+      headset's own camera images.
 
 Help is welcome on every line of this list, including the ones in progress.
 

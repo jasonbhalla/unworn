@@ -14,6 +14,12 @@
  * or by a script of actions (walk to a point, fixate on a point, shake the
  * head), which is how tests and agents move it. Time advances in fixed steps
  * of one millisecond.
+ *
+ * The eyes turn in the head as well: they look straight ahead unless they are
+ * sent to a direction or to a point in the room, which they then keep to as
+ * the head moves. Where the eyes look changes nothing about the head, and
+ * nothing that is drawn for the wearer; it is there for a headset that follows
+ * the eyes.
  */
 
 import { clamp, pose, quat, v3, Rng } from '../math/index.js';
@@ -31,6 +37,31 @@ const HISTORY = 512; // one sample per step: about half a second
  */
 export const NECK_TO_EYES_UP = 0.075;
 export const NECK_TO_EYES_FORWARD = 0.08;
+
+/**
+ * How far the eyes turn from straight ahead in the head, radians: to either
+ * side, up and down. Chosen, as round numbers for what a person does without
+ * strain; beyond them a person turns the head.
+ */
+export const EYE_RANGE = {
+  side: (40 * Math.PI) / 180,
+  up: (30 * Math.PI) / 180,
+  down: (40 * Math.PI) / 180,
+};
+/** A jump of the eyes takes this long, s, and this much longer for each radian it covers. Chosen. */
+const EYE_JUMP_S = 0.03;
+const EYE_JUMP_S_PER_RAD = 0.14;
+
+/** Where the eyes look, in the head: the truth, at one instant. */
+export interface EyeGaze {
+  /** The line of sight from between the eyes: radians to the left of the head's −Z, and up from it. */
+  yaw: number;
+  pitch: number;
+  /** The point in the room the eyes are kept on, or null when they hold a direction in the head. */
+  point: Vec3 | null;
+  /** True when the eyes were sent further than they turn, and stopped at the edge of their range. */
+  limited: boolean;
+}
 
 /** The most the gaze can accelerate, rad/s² (about 5700°/s²: a hard shake of the head). */
 const MAX_GAZE_ACCELERATION = 100;
@@ -227,6 +258,15 @@ export class Wearer {
   private restless = 1;
   private restlessRate = 0;
 
+  // The eyes, in the head. They are sent to a direction in the head or to a point in the room.
+  private readonly eyes: EyeGaze = { yaw: 0, pitch: 0, point: null, limited: false };
+  private eyeYawSent = 0;
+  private eyePitchSent = 0;
+  private eyeFromYaw = 0;
+  private eyeFromPitch = 0;
+  private eyeElapsed = 0;
+  private eyeSeconds = 0;
+
   private readonly kin: HeadKinematics = {
     tNs: 0,
     worldFromHead: pose.identity(),
@@ -298,6 +338,75 @@ export class Wearer {
     this.config.restlessness = clamp(amount, 0, 1);
   }
 
+  // --------------------------------------------------------------------- the eyes
+
+  /**
+   * Turn the eyes to a direction in the head (radians to the left of straight
+   * ahead, and up), and keep them there as the head moves. `(0, 0)` is
+   * straight ahead. The eyes jump there in a few hundredths of a second, or in
+   * `seconds`.
+   */
+  lookWithEyes(yaw: number, pitch: number, seconds?: number): void {
+    this.eyes.point = null;
+    this.eyeYawSent = yaw;
+    this.eyePitchSent = pitch;
+    this.startEyeJump(seconds);
+  }
+
+  /** Turn the eyes to a point in the room, and keep them on it as the head moves. */
+  lookWithEyesAt(point: Vec3Like, seconds?: number): void {
+    this.eyes.point = v3.clone(point);
+    this.startEyeJump(seconds);
+  }
+
+  /** Where the eyes look now. A live object: copy what is to be kept. */
+  get eyeGaze(): Readonly<EyeGaze> {
+    return this.eyes;
+  }
+
+  /** The eyes' line of sight in the head: from between the eyes, along −Z. */
+  headFromEyeGaze(out: Pose = pose.identity()): Pose {
+    v3.set(out.p, 0, 0, 0);
+    quat.fromYawPitchRoll(this.eyes.yaw, this.eyes.pitch, 0, out.q);
+    return out;
+  }
+
+  /** Where the eyes are sent, within what they can turn: [yaw, pitch], and whether that was cut short. */
+  private eyeGoal(): [number, number, boolean] {
+    let yaw = this.eyeYawSent;
+    let pitch = this.eyePitchSent;
+    if (this.eyes.point) {
+      const inHead = pose.inverseTransformPoint(this.poseCur, this.eyes.point, this.scratch);
+      const angles = gazeAngles([0, 0, 0], inHead);
+      yaw = angles.yaw;
+      pitch = angles.pitch;
+    }
+    const y = clamp(yaw, -EYE_RANGE.side, EYE_RANGE.side);
+    const p = clamp(pitch, -EYE_RANGE.down, EYE_RANGE.up);
+    return [y, p, y !== yaw || p !== pitch];
+  }
+
+  private startEyeJump(seconds: number | undefined): void {
+    const [yaw, pitch] = this.eyeGoal();
+    this.eyeFromYaw = this.eyes.yaw;
+    this.eyeFromPitch = this.eyes.pitch;
+    const far = Math.hypot(yaw - this.eyes.yaw, pitch - this.eyes.pitch);
+    this.eyeSeconds = seconds ?? EYE_JUMP_S + EYE_JUMP_S_PER_RAD * far;
+    this.eyeElapsed = 0;
+  }
+
+  private stepEyes(): void {
+    const [yaw, pitch, limited] = this.eyeGoal();
+    let u = 1;
+    if (this.eyeElapsed < this.eyeSeconds) {
+      this.eyeElapsed = Math.min(this.eyeSeconds, this.eyeElapsed + STEP_S);
+      u = minimumJerk(this.eyeElapsed / this.eyeSeconds);
+    }
+    this.eyes.yaw = this.eyeFromYaw + (yaw - this.eyeFromYaw) * u;
+    this.eyes.pitch = this.eyeFromPitch + (pitch - this.eyeFromPitch) * u;
+    this.eyes.limited = limited;
+  }
+
   // ------------------------------------------------------------------- scripting
 
   /** Queue an action. Gaze and locomotion actions queue separately and run in parallel. */
@@ -335,10 +444,11 @@ export class Wearer {
   /**
    * True when no scripted action is running or queued and the body has come to
    * rest where it was sent: the head follows its orders with a little lag, so
-   * this is later than the end of `busy`. Involuntary sway does not count.
+   * this is later than the end of `busy`. The eyes have arrived where they
+   * were sent, too. Involuntary sway does not count.
    */
   get settled(): boolean {
-    if (this.busy) return false;
+    if (this.busy || this.eyeElapsed < this.eyeSeconds) return false;
     const angle = 0.05 * (Math.PI / 180);
     const rate = 0.5 * (Math.PI / 180);
     return (
@@ -430,6 +540,7 @@ export class Wearer {
     this.composePose((this.stepIndex + 1) * STEP_S, this.poseNext);
     this.updateKinematics();
     this.pushHistory();
+    this.stepEyes();
   }
 
   private pushHistory(): void {

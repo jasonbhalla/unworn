@@ -19,7 +19,7 @@
 
 import { commands as definitions, status } from '../src/control/commands.js';
 
-export { DEVICES, HeadsetPage, PageError } from './page.js';
+export { DEVICES, INPUTS, HeadsetPage, PageError } from './page.js';
 export { attach, AttachedHeadset } from './attach.js';
 export type { AttachOptions, DriverPage } from './attach.js';
 export { HeadsetControls } from './controls.js';

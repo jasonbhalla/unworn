@@ -51,8 +51,11 @@ afterAll(() => {
   server.close();
 });
 
+type Page = DriverPage & { goto(url: string): Promise<unknown> };
+
 interface Driven {
-  page: DriverPage & { goto(url: string): Promise<unknown> };
+  page: Page;
+  newPage(): Promise<Page>;
   close(): Promise<unknown>;
 }
 
@@ -60,12 +63,12 @@ const drivers: Record<string, () => Promise<Driven>> = {
   Playwright: async () => {
     const browser = await chromium.launch({ executablePath: findChrome() ?? undefined, args });
     const page = await browser.newPage();
-    return { page, close: () => browser.close() };
+    return { page, newPage: () => browser.newPage(), close: () => browser.close() };
   },
   Puppeteer: async () => {
     const browser = await puppeteer.launch({ executablePath: findChrome() ?? undefined, args });
     const page = await browser.newPage();
-    return { page, close: () => browser.close() };
+    return { page, newPage: () => browser.newPage(), close: () => browser.close() };
   },
 };
 
@@ -149,5 +152,17 @@ describe.each(Object.keys(drivers))('attach() with %s', (name) => {
     await headset.exitXR();
     expect(await headset.presenting()).toBe(false);
     expect(await driven.page.evaluate('app.ended')).toBe(1);
+  });
+
+  it('gives the next page a headset with hands, if asked', async () => {
+    const page = await driven.newPage();
+    const hands = await attach(page, { device: 'virtual-reality', input: 'hands', bundle });
+    await page.goto(url);
+    const status = await hands.command<{
+      input: string;
+      hands: Record<'left' | 'right', { holds: string }>;
+    }>('status');
+    expect(status.input).toBe('hands');
+    expect([status.hands.left.holds, status.hands.right.holds]).toEqual(['nothing', 'nothing']);
   });
 });

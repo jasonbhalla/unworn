@@ -1,6 +1,7 @@
 /**
  * The commands that drive the simulated wearer and headset: turn the head,
- * walk, point a controller, press a button, let time pass, read the state.
+ * walk, point a controller or a hand, press a button or pinch, turn the eyes,
+ * let time pass, read the state.
  *
  * Every way of driving Unworn from outside goes through this one list: a
  * script in the page (`unworn.command(...)`), the command-line tool and the
@@ -17,16 +18,23 @@
  * simulated room. A controller can also be aimed with no coordinates at all,
  * through a pixel of the picture of the wearer's view.
  *
+ * The device has one of three kinds of input: controllers, hands, or the eyes
+ * and a pinch. The commands that act (`click`, `press`, `release`) do what
+ * that input calls for, so the same script drives all three.
+ *
  * A command that moves something returns when the motion is over: it lets
  * simulated time run for as long as that takes, as a person would take a
  * moment to turn their head.
  */
 
+import { INPUT_KINDS, type InputKind } from '../headset/hand-input.js';
 import { defaultSwitches, type Headset, type StageSwitches } from '../headset/headset.js';
 import type { HeadsetRuntime } from '../headset/xr-runtime.js';
 import { pose, quat, v3 } from '../math/index.js';
 import type { Pose, Vec3 } from '../math/index.js';
+import { HAND_SHAPES, type HandShape } from '../sim/hand-model.js';
 import { CONTROLLER_BUTTONS, type ControllerButton, type Handedness } from '../sim/hands.js';
+import { EYE_RANGE } from '../sim/wearer.js';
 import { s, validate, type ObjectSchema } from './schema.js';
 
 /** What the commands act on. */
@@ -105,6 +113,12 @@ const SPACES = ['app', 'local', 'local-floor', 'world'] as const;
 const LOOK_SPEED = 120;
 /** A command never lets more simulated time than this pass while it waits for a motion, ms. */
 const SETTLE_LIMIT_MS = 30_000;
+/**
+ * How far away the thing seen through a pixel is taken to be when the eyes are turned to it and
+ * nothing says how far it is, m. The eyes' line of sight starts between the eyes, the picture is
+ * one eye's, so the two lines cross at one distance only.
+ */
+const ASSUMED_SIGHT_DISTANCE = 2;
 
 const spaceParam = s.choice(
   'The space the point is given in. "app": the WebXR reference space the page draws in, in which it is given the head and the controllers, also after the page has moved it, as a teleport does (the simulated room if no session is running). These are the coordinates of the app\'s scene too, unless the app moves its camera rig. "local", "local-floor": those reference spaces, whatever the page uses. "world": the simulated room.',
@@ -112,12 +126,12 @@ const spaceParam = s.choice(
   'app',
 );
 const pixelParam = s.numbers(
-  'A pixel of the picture of the wearer\'s view: [x, y] from its top left corner, in the picture "screenshot" gives now (960 wide and the left eye, unless the last one taken was asked for otherwise). The controller is held out along the line of sight through that pixel, so its ray meets what is seen there, however far away it is. No coordinates are needed.',
+  'A pixel of the picture of the wearer\'s view: [x, y] from its top left corner, in the picture "screenshot" gives now (960 wide and the left eye, unless the last one taken was asked for otherwise). The controller, or the empty hand, is held out along the line of sight through that pixel, so its ray meets what is seen there, however far away it is. No coordinates are needed. (With the eyes and a pinch as input, the eyes turn to what is seen there.)',
   2,
 );
 const handParam = s.choice('Which hand.', HANDS, 'right');
 const buttonParam = s.choice(
-  'Which control of the controller. The trigger is what WebXR reports as "select", the squeeze as "squeeze".',
+  'Which control of the controller. The trigger is what WebXR reports as "select", the squeeze as "squeeze". Hands have one control, the pinch, which stands for the trigger.',
   CONTROLLER_BUTTONS,
   'trigger',
 );
@@ -235,17 +249,70 @@ function headState(t: ControlTarget) {
 }
 
 function handState(t: ControlTarget, hand: Handedness) {
-  const state = t.headset.hands.state(hand);
+  const h = t.headset;
+  const state = h.hands.state(hand);
   const space = appSpace(t);
   const frame = worldFromApp(t);
   const pressed = CONTROLLER_BUTTONS.filter((b) => state.buttons[b].pressed);
+  const seen = h.input === 'controllers' ? null : h.handInput.state(hand);
   return {
     space,
     // The target ray (where it starts and which way it points) and the grip, as WebXR names them.
+    // Of an empty hand: the ray it points along and the middle of its palm.
     ray: describePose(state.worldFromRay, frame),
     grip: describePose(state.worldFromGrip, frame),
     pressed,
     thumbstick: [round(state.stick[0]), round(state.stick[1])],
+    // What the hand has in it: "controller" or "nothing". An empty hand has a shape.
+    holds: state.holding,
+    ...(state.holding === 'nothing' ? { shape: state.shape } : {}),
+    // Whether the headset knows where it is: an empty hand only while its cameras see it.
+    tracked: seen ? seen.tracked : h.controllerTracker.state(hand).localFromRay !== null,
+    // Whether the headset sees thumb and index finger pinched together.
+    ...(seen ? { pinching: seen.pinching } : {}),
+  };
+}
+
+/** The nearest point of the room along a line, how far it is, and the surface's name if it has one. */
+function roomAlong(t: ControlTarget, origin: ArrayLike<number>, direction: ArrayLike<number>) {
+  const distance = t.headset.roomDistance(origin, direction);
+  if (distance === null) return null;
+  const world = v3.addScaled(origin, direction, distance);
+  const surface = surfaceAt(t, world);
+  return {
+    ...(surface ? { surface } : {}),
+    point: point(pose.inverseTransformPoint(worldFromApp(t), world)),
+    distance: round(distance),
+  };
+}
+
+/**
+ * Where the eyes truly look: their line of sight from between the eyes, in the space the page
+ * uses, and its angles in the head. The page is told none of this, except through the ray of a
+ * pinch on a device whose input is the eyes and a pinch.
+ */
+function eyesState(t: ControlTarget) {
+  const h = t.headset;
+  const gaze = h.wearer.eyeGaze;
+  const worldFromGaze = pose.compose(h.wearer.kinematics.worldFromHead, h.wearer.headFromEyeGaze());
+  const line = describePose(worldFromGaze, worldFromApp(t));
+  const room =
+    h.profile.seeThrough === 'none'
+      ? null
+      : roomAlong(t, worldFromGaze.p, quat.rotate(worldFromGaze.q, [0, 0, -1]));
+  return {
+    space: appSpace(t),
+    // Degrees in the head: to the left of straight ahead, and up from it.
+    yaw: round(gaze.yaw / DEG, 1),
+    pitch: round(gaze.pitch / DEG, 1),
+    origin: line.position,
+    direction: line.forward,
+    // The point the eyes are kept on as the head moves, if they were sent to one.
+    ...(gaze.point
+      ? { keptOn: point(pose.inverseTransformPoint(worldFromApp(t), gaze.point)) }
+      : {}),
+    // What of the room the eyes look at (see-through devices only).
+    ...(room ? { room } : {}),
   };
 }
 
@@ -264,6 +331,8 @@ export function status(t: ControlTarget) {
       seeThrough: h.profile.seeThrough,
       refreshHz: h.profile.display.refreshHz,
     },
+    // The kind of input the device has: "controllers", "hands" or "gaze-pinch".
+    input: h.input,
     session: mode
       ? {
           mode,
@@ -278,6 +347,8 @@ export function status(t: ControlTarget) {
     head: { ...headState(t), eyeHeight: round(h.wearer.stance.eyeHeight) },
     // What of the room is in the middle of the wearer's view (see-through devices only).
     gaze: gazeState(t),
+    // Where the eyes look, which need not be the middle of the view.
+    eyes: eyesState(t),
     hands: { left: handState(t, 'left'), right: handState(t, 'right') },
     tracking: {
       tracker: h.tracker.name,
@@ -347,16 +418,7 @@ function gazeState(t: ControlTarget) {
   const h = t.headset;
   if (h.profile.seeThrough === 'none') return null;
   const head = h.wearer.kinematics.worldFromHead;
-  const forward = quat.rotate(head.q, [0, 0, -1]);
-  const distance = h.roomDistance(head.p, forward);
-  if (distance === null) return null;
-  const world = v3.addScaled(head.p, forward, distance);
-  const surface = surfaceAt(t, world);
-  return {
-    ...(surface ? { surface } : {}),
-    point: point(pose.inverseTransformPoint(worldFromApp(t), world)),
-    distance: round(distance),
-  };
+  return roomAlong(t, head.p, quat.rotate(head.q, [0, 0, -1]));
 }
 
 function moved(t: ControlTarget, elapsedMs: number) {
@@ -421,6 +483,7 @@ interface Aimed {
  */
 function aim(t: ControlTarget, hand: Handedness, p: Record<string, unknown>): Aimed | null {
   const hands = t.headset.hands;
+  const held = hands.state(hand).holding === 'controller' ? 'controller' : 'hand';
   if (p.target !== undefined && p.pixel !== undefined) {
     throw new CommandError('Give "target" or "pixel", not both.');
   }
@@ -452,7 +515,7 @@ function aim(t: ControlTarget, hand: Handedness, p: Record<string, unknown>): Ai
         const cos = v3.dot(quat.rotate(ray.q, [0, 0, -1]), direction);
         const turned = Math.acos(Math.min(1, Math.max(-1, cos))) / DEG;
         if (off > 0.03 || turned > 2) {
-          report.note = `The arm could not bring the controller onto this line of sight: its ray starts ${round(off * 1000, 0)} mm from the line and points ${round(turned, 1)}° away from it. Turn the wearer toward what is to be clicked, or use the other hand.`;
+          report.note = `The arm could not bring the ${held} onto this line of sight: its ray starts ${round(off * 1000, 0)} mm from the line and points ${round(turned, 1)}° away from it. Turn the wearer toward what is to be clicked, or use the other hand.`;
         }
       },
     };
@@ -470,6 +533,98 @@ function aim(t: ControlTarget, hand: Handedness, p: Record<string, unknown>): Ai
   return null;
 }
 
+/**
+ * Turn the eyes as `click` and `look_eyes` are asked to: to a point given in coordinates, or to
+ * what is seen through a pixel of the picture of the wearer's view. Null if neither was given.
+ */
+function aimEyes(t: ControlTarget, p: Record<string, unknown>): Aimed | null {
+  const h = t.headset;
+  if (p.target !== undefined && p.pixel !== undefined) {
+    throw new CommandError('Give "target" or "pixel", not both.');
+  }
+  const report: Record<string, unknown> = {};
+  let world: Vec3;
+  if (p.pixel !== undefined) {
+    if (!t.sightLine) {
+      throw new CommandError(
+        '"pixel" needs the picture of the wearer\'s view, which only a page in a browser has.',
+      );
+    }
+    const [x, y] = p.pixel as number[];
+    const { picture, line } = t.sightLine([x, y]);
+    if (!line) {
+      throw new CommandError(
+        `The pixel ${x},${y} is outside the picture of the wearer's view, which is ${picture.width} by ${picture.height} (as "screenshot" gives it).`,
+      );
+    }
+    const direction = v3.normalize(line.direction);
+    // The picture is one eye's and the eyes' line of sight starts between the two, so it takes a
+    // distance to know where to look: that of the room behind the pixel if the wearer sees the
+    // room, and an assumed one otherwise.
+    const seesRoom =
+      h.profile.seeThrough === 'optical' ||
+      (h.profile.seeThrough === 'passthrough' && h.showPassthrough);
+    const room = seesRoom ? h.roomDistance(line.origin, direction) : null;
+    const distance = room ?? ASSUMED_SIGHT_DISTANCE;
+    world = v3.addScaled(line.origin, direction, distance);
+    report.pixel = [x, y];
+    report.picture = picture;
+    // How far away the thing at the pixel was taken to be, and why. The eyes' line passes beside
+    // a thing at another distance d: by half the distance between the eyes, times |1 − d / this|.
+    report.sight = { distance: round(distance), from: room === null ? 'assumed' : 'room' };
+  } else if (p.target !== undefined) {
+    world = toWorld(t, p.target, p.space);
+  } else {
+    return null;
+  }
+  h.wearer.lookWithEyesAt(world);
+  return {
+    report,
+    after() {
+      report.eyes = eyesState(t);
+      if (h.wearer.eyeGaze.limited) {
+        const head = h.wearer.kinematics.worldFromHead;
+        const to = v3.normalize(v3.sub(world, head.p));
+        const now = quat.rotate(pose.compose(head, h.wearer.headFromEyeGaze()).q, [0, 0, -1]);
+        const off = Math.acos(Math.min(1, Math.max(-1, v3.dot(to, now)))) / DEG;
+        report.note = `The eyes do not turn that far in the head (${round(EYE_RANGE.side / DEG, 0)}° to a side, ${round(EYE_RANGE.up / DEG, 0)}° up, ${round(EYE_RANGE.down / DEG, 0)}° down): they stopped ${round(off, 1)}° short of the point. Turn the head toward it first, with "look_at".`;
+      }
+    },
+  };
+}
+
+/** A sentence for a command that needs a controller, on a device that has none in the hands. */
+function noControllers(t: ControlTarget, what: string): CommandError {
+  return new CommandError(
+    `The device's input is "${t.headset.input}": the hands hold no controllers, so there is no ${what}. A pinch stands for the trigger ("click", "press" and "release" with no "button"). For controllers: set_input {"input": "controllers"}.`,
+  );
+}
+
+/** On a device without controllers the one control is the pinch, which stands for the trigger. */
+function onlyTrigger(t: ControlTarget, p: Record<string, unknown>): ControllerButton {
+  const button = ((p.button as string | undefined) ?? 'trigger') as ControllerButton;
+  if (t.headset.input !== 'controllers' && button !== 'trigger') {
+    throw noControllers(t, `"${button}" to press`);
+  }
+  return button;
+}
+
+/** Hold an empty hand up where the headset's cameras see it, if they do not see it now. */
+function holdUpIfUnseen(t: ControlTarget, hand: Handedness): void {
+  const h = t.headset;
+  if (h.input === 'controllers' || h.handInput.state(hand).tracked) return;
+  h.hands.enqueue(hand, { type: 'ready' });
+}
+
+/** What to say when the headset does not see an empty hand that was to act. */
+function unseen(t: ControlTarget, hand: Handedness): Record<string, unknown> {
+  const h = t.headset;
+  if (h.input === 'controllers' || h.handInput.state(hand).tracked) return {};
+  return {
+    note: `The headset does not see the ${hand} hand: it tracks a hand only while more than half of it is in the picture of one of its tracking cameras, which look the way the head faces. So it saw no pinch, and the page has no pose for this hand. Turn the head toward the hand ("look_at"), or hold the hand up in front of the wearer (rest_hand {"ready": true}).`,
+  };
+}
+
 /** What the page was given for the controls a command pressed and let go. */
 function sent(t: ControlTarget, hand: Handedness): Record<string, unknown> {
   const events = t.takeInputEvents?.();
@@ -478,6 +633,20 @@ function sent(t: ControlTarget, hand: Handedness): Record<string, unknown> {
     return { events: [], note: 'No XR session is running: the page was sent no events.' };
   }
   return { events: events.filter((e) => e.hand === hand).map((e) => e.type) };
+}
+
+/**
+ * Moving an empty hand can end a pinch that is held, when the hand leaves what the headset's
+ * cameras see. `moving` is called before such a move and `ended` after it: what the page was
+ * sent, if it was sent anything. (Moving a controller sends the page no event.)
+ */
+function moving(t: ControlTarget): void {
+  if (t.headset.input !== 'controllers') t.takeInputEvents?.();
+}
+function ended(t: ControlTarget, hand: Handedness): Record<string, unknown> {
+  if (t.headset.input === 'controllers') return {};
+  const events = sent(t, hand).events as string[] | undefined;
+  return events?.length ? { events } : {};
 }
 
 /** One result out of several parts: their notes become one. */
@@ -506,7 +675,7 @@ export const commands: readonly CommandDefinition[] = [
     name: 'status',
     summary: 'Read the state of the headset, the wearer and the session.',
     details:
-      "Returns the simulated time, the device, the XR session (mode and frame counts), where the head and the controllers are (in the page's WebXR coordinates when there is a session), what of the room is in the middle of the wearer's view (\"gaze\"), the head tracker's error, how far virtual content is from its mark, the timing of the display path, the stage switches and the room.",
+      'Returns the simulated time, the device and the kind of input it has ("input": controllers, hands or gaze-pinch), the XR session (mode and frame counts), where the head and the hands are (in the page\'s WebXR coordinates when there is a session), for each hand what it holds, its shape if it is empty, whether the headset tracks it and whether it sees a pinch, what of the room is in the middle of the wearer\'s view ("gaze"), where the eyes look ("eyes"), the head tracker\'s error, how far virtual content is from its mark, the timing of the display path, the stage switches and the room.',
     params: s.object({}),
     readOnly: true,
     run: (t) => status(t),
@@ -733,9 +902,9 @@ export const commands: readonly CommandDefinition[] = [
   },
   {
     name: 'point',
-    summary: 'Point a controller at a point, and keep it there.',
+    summary: 'Point a controller, or an empty hand, at a point, and keep it there.',
     details:
-      'The controller\'s ray (the WebXR target ray) is aimed at "target", a point in coordinates, or through "pixel", a pixel of the picture of the wearer\'s view; the hand moves as an arm would. A "screenshot" afterwards shows where the ray goes, before a "click".',
+      'The controller\'s ray (the WebXR target ray) is aimed at "target", a point in coordinates, or through "pixel", a pixel of the picture of the wearer\'s view; the hand moves as an arm would. A "screenshot" afterwards shows where the ray goes, before a "click". An empty hand points its own ray the same way, held up where the headset\'s cameras see it. With the eyes and a pinch as input the page has no ray from a hand: aim with "look_eyes"; while a pinch is held, moving the hand moves the pinch\'s ray.',
     params: s.object({
       hand: handParam,
       target: s.numbers('The point to aim at: [x, y, z] in metres.', 3),
@@ -744,18 +913,26 @@ export const commands: readonly CommandDefinition[] = [
     }),
     async run(t, p) {
       const hand = ((p.hand as string | undefined) ?? 'right') as Handedness;
+      moving(t);
       const aimed = aim(t, hand, p);
       if (!aimed) {
         throw new CommandError('Give "target", a point, or "pixel", a pixel of the view.');
       }
       const elapsedMs = await settle(t);
       aimed.after(hand);
-      return merge({ elapsedMs, hand: handState(t, hand) }, aimed.report);
+      return merge(
+        { elapsedMs, hand: handState(t, hand) },
+        ended(t, hand),
+        aimed.report,
+        unseen(t, hand),
+      );
     },
   },
   {
     name: 'reach',
     summary: 'Move a hand to a point, as far as the arm reaches.',
+    details:
+      'A controller ends up pointing along the arm. An empty hand keeps pointing the way it did and only moves, so a pinch that is held is carried along: this is how to drag with hands. The headset tracks an empty hand only while its cameras see it: "tracked" in the result says whether they do, and if the move took a pinching hand out of their view, "events" lists what that sent the page.',
     params: s.object(
       {
         hand: handParam,
@@ -766,8 +943,9 @@ export const commands: readonly CommandDefinition[] = [
     ),
     async run(t, p) {
       const hand = ((p.hand as string | undefined) ?? 'right') as Handedness;
+      moving(t);
       t.headset.hands.enqueue(hand, { type: 'reachTo', target: toWorld(t, p.target, p.space) });
-      return { elapsedMs: await settle(t), hand: handState(t, hand) };
+      return { elapsedMs: await settle(t), hand: handState(t, hand), ...ended(t, hand) };
     },
   },
   {
@@ -775,21 +953,23 @@ export const commands: readonly CommandDefinition[] = [
     summary: 'Lower a hand to the side, or hold it ready in front of the body.',
     params: s.object({
       hand: handParam,
-      ready: s.boolean('True holds the controller in front of the body, pointing ahead.', {
-        default: false,
-      }),
+      ready: s.boolean(
+        "True holds the controller in front of the body, pointing ahead; an empty hand is held up in front of the face, where the headset's cameras see it.",
+        { default: false },
+      ),
     }),
     async run(t, p) {
       const hand = ((p.hand as string | undefined) ?? 'right') as Handedness;
+      moving(t);
       t.headset.hands.enqueue(hand, { type: p.ready ? 'ready' : 'rest' });
-      return { elapsedMs: await settle(t), hand: handState(t, hand) };
+      return { elapsedMs: await settle(t), hand: handState(t, hand), ...ended(t, hand) };
     },
   },
   {
     name: 'click',
-    summary: 'Press a control of a controller and let go.',
+    summary: 'Press a control of a controller and let go; with hands as input, pinch and let go.',
     details:
-      'With the trigger this is a WebXR "select": the page gets selectstart, select and selectend, and "events" in the result lists what it was given. With "target" or "pixel", the controller is aimed first, as "point" does.',
+      'With the trigger this is a WebXR "select": the page gets selectstart, select and selectend, and "events" in the result lists what it was given. With "target" or "pixel", the controller is aimed first, as "point" does. The same on every kind of input. Controllers: the trigger. Hands: the hand\'s ray is aimed and thumb and index finger pinch. The eyes and a pinch ("gaze-pinch"): the eyes turn to "target" or to what is seen at "pixel", and the hand pinches. An empty hand that the headset\'s cameras do not see is held up in front of the wearer first.',
     params: s.object({
       hand: handParam,
       button: buttonParam,
@@ -804,23 +984,34 @@ export const commands: readonly CommandDefinition[] = [
     }),
     async run(t, p) {
       const hand = ((p.hand as string | undefined) ?? 'right') as Handedness;
-      const aimed = aim(t, hand, p);
+      const button = onlyTrigger(t, p);
+      const eyes = t.headset.input === 'gaze-pinch';
+      const aimed = eyes ? aimEyes(t, p) : aim(t, hand, p);
+      // An aimed hand is already brought where it is seen.
+      if (eyes || !aimed) holdUpIfUnseen(t, hand);
+      // The eyes are on their target before the pinch begins: the ray is where they look then.
+      let elapsedMs = eyes ? await settle(t) : 0;
       t.takeInputEvents?.();
       t.headset.hands.enqueue(hand, {
         type: 'click',
-        button: ((p.button as string | undefined) ?? 'trigger') as ControllerButton,
+        button,
         holdSeconds: ((p.holdMs as number | undefined) ?? 120) / 1000,
       });
-      const elapsedMs = await settle(t);
+      elapsedMs = round(elapsedMs + (await settle(t)), 1);
       aimed?.after(hand);
-      return merge({ elapsedMs, hand: handState(t, hand) }, sent(t, hand), aimed?.report ?? {});
+      return merge(
+        { elapsedMs, hand: handState(t, hand) },
+        sent(t, hand),
+        aimed?.report ?? {},
+        unseen(t, hand),
+      );
     },
   },
   {
     name: 'press',
-    summary: 'Press a control of a controller and hold it.',
+    summary: 'Press a control of a controller and hold it; with hands as input, pinch and hold.',
     details:
-      'It stays pressed until "release". Use it to drag: press, point somewhere else, release.',
+      'It stays pressed until "release". Use it to drag: press, point somewhere else, release. With hands as input the hand pinches thumb and index finger and keeps them together (the page gets selectstart), and "release" opens them again. With the eyes and a pinch, the ray of the pinch starts where the eyes look ("look_eyes" first) and then moves with the hand: move the hand with "reach".',
     params: s.object({
       hand: handParam,
       button: buttonParam,
@@ -828,26 +1019,30 @@ export const commands: readonly CommandDefinition[] = [
     }),
     async run(t, p) {
       const hand = ((p.hand as string | undefined) ?? 'right') as Handedness;
+      const button = onlyTrigger(t, p);
+      holdUpIfUnseen(t, hand);
       t.takeInputEvents?.();
       t.headset.hands.enqueue(hand, {
         type: 'press',
-        button: ((p.button as string | undefined) ?? 'trigger') as ControllerButton,
+        button,
         value: (p.value as number | undefined) ?? 1,
       });
-      return merge({ elapsedMs: await settle(t), hand: handState(t, hand) }, sent(t, hand));
+      return merge(
+        { elapsedMs: await settle(t), hand: handState(t, hand) },
+        sent(t, hand),
+        unseen(t, hand),
+      );
     },
   },
   {
     name: 'release',
-    summary: 'Let go of a control that is held.',
+    summary: 'Let go of a control that is held; with hands as input, open a pinch.',
     params: s.object({ hand: handParam, button: buttonParam }),
     async run(t, p) {
       const hand = ((p.hand as string | undefined) ?? 'right') as Handedness;
+      const button = onlyTrigger(t, p);
       t.takeInputEvents?.();
-      t.headset.hands.enqueue(hand, {
-        type: 'release',
-        button: ((p.button as string | undefined) ?? 'trigger') as ControllerButton,
-      });
+      t.headset.hands.enqueue(hand, { type: 'release', button });
       return merge({ elapsedMs: await settle(t), hand: handState(t, hand) }, sent(t, hand));
     },
   },
@@ -865,8 +1060,117 @@ export const commands: readonly CommandDefinition[] = [
     ),
     async run(t, p) {
       const hand = ((p.hand as string | undefined) ?? 'right') as Handedness;
+      if (t.headset.input !== 'controllers') throw noControllers(t, 'thumbstick');
       t.headset.hands.enqueue(hand, { type: 'stick', x: p.x as number, y: p.y as number });
       return { elapsedMs: await settle(t), hand: handState(t, hand) };
+    },
+  },
+  {
+    name: 'hand_shape',
+    summary: 'Give an empty hand a shape: open, relaxed, pinch, point or fist.',
+    details:
+      'For a device whose input is hands. The fingers move to the shape over a moment and stay in it. "pinch" brings the tips of thumb and index finger together, which the headset takes as the primary action: the page gets selectstart, and select and selectend when another shape opens it ("events" lists them). The other shapes send the page nothing but the joints, if it asked for them.',
+    params: s.object(
+      {
+        hand: handParam,
+        shape: s.choice(
+          '"open": fingers straight and a little spread. "relaxed": gently curled. "pinch": thumb and index fingertips together. "point": index finger straight, the others curled. "fist": all curled.',
+          HAND_SHAPES,
+        ),
+      },
+      ['shape'],
+    ),
+    async run(t, p) {
+      const hand = ((p.hand as string | undefined) ?? 'right') as Handedness;
+      if (t.headset.hands.state(hand).holding === 'controller') {
+        throw new CommandError(
+          `The ${hand} hand holds a controller, so it cannot change its shape. Empty the hands first: set_input {"input": "hands"} (or "gaze-pinch").`,
+        );
+      }
+      t.takeInputEvents?.();
+      t.headset.hands.enqueue(hand, { type: 'shape', shape: p.shape as HandShape });
+      return merge(
+        { elapsedMs: await settle(t), hand: handState(t, hand) },
+        sent(t, hand),
+        unseen(t, hand),
+      );
+    },
+  },
+  {
+    name: 'look_eyes',
+    summary: 'Turn the eyes, without turning the head.',
+    details:
+      'The eyes look at "target" (a point), at what is seen through "pixel" (a pixel of the picture of the wearer\'s view), or along "yaw" and "pitch" in the head (0 and 0 is straight ahead, where they look to begin with). Sent to a point they stay on it while the head moves. They turn 40 degrees to a side, 30 up and 40 down, no further: the result says where they look ("eyes") and has a "note" if they stopped short. On a device whose input is the eyes and a pinch ("gaze-pinch"), a pinch sends its ray where the eyes look at that moment. Nothing drawn for the wearer changes with the eyes.',
+    params: s.object({
+      target: s.numbers('The point to look at: [x, y, z] in metres.', 3),
+      space: spaceParam,
+      pixel: s.numbers(
+        'A pixel of the picture of the wearer\'s view: [x, y] from its top left corner, in the picture "screenshot" gives now. The eyes turn to what is seen there: to the room behind the pixel where the wearer sees the room, and otherwise to a point 2 metres along the line of sight ("sight" in the result says which).',
+        2,
+      ),
+      yaw: s.number('Degrees to the left of straight ahead in the head (negative: to the right).', {
+        minimum: -90,
+        maximum: 90,
+      }),
+      pitch: s.number('Degrees up from straight ahead in the head (negative: down).', {
+        minimum: -90,
+        maximum: 90,
+      }),
+    }),
+    async run(t, p) {
+      const wearer = t.headset.wearer;
+      const angles = p.yaw !== undefined || p.pitch !== undefined;
+      if (angles && (p.target !== undefined || p.pixel !== undefined)) {
+        throw new CommandError(
+          'Give "target", "pixel", or "yaw" and "pitch": one way to say where.',
+        );
+      }
+      const aimed = angles ? null : aimEyes(t, p);
+      if (!angles && !aimed) {
+        throw new CommandError(
+          'Say where the eyes are to look: "target" (a point), "pixel" (a pixel of the view), or "yaw" and "pitch" (degrees in the head; 0 and 0 is straight ahead).',
+        );
+      }
+      if (angles) {
+        wearer.lookWithEyes(
+          ((p.yaw as number | undefined) ?? 0) * DEG,
+          ((p.pitch as number | undefined) ?? 0) * DEG,
+        );
+      }
+      const elapsedMs = await settle(t);
+      aimed?.after('right');
+      const limited =
+        angles && wearer.eyeGaze.limited
+          ? {
+              note: `The eyes do not turn that far in the head: ${round(EYE_RANGE.side / DEG, 0)}° to a side, ${round(EYE_RANGE.up / DEG, 0)}° up, ${round(EYE_RANGE.down / DEG, 0)}° down. They stopped at the edge. Turn the head as well, with "look".`,
+            }
+          : {};
+      return merge({ elapsedMs, eyes: eyesState(t) }, aimed?.report ?? {}, limited);
+    },
+  },
+  {
+    name: 'set_input',
+    summary:
+      'Change the kind of input the device has: controllers, hands, or the eyes and a pinch.',
+    details:
+      '"controllers": a controller in each hand, with a trigger, a squeeze and a thumbstick. "hands": the hands are empty and the headset tracks them; the page gets each as a WebXR input source that points a ray and selects by pinching, with its 25 joints if the session was granted "hand-tracking". "gaze-pinch": the hands are empty; the page gets no input source until a pinch, and then one that lasts as long as the pinch ("transient-pointer"), whose ray starts where the eyes look. The page sees the old input sources go and the new ones come ("inputsourceschange"). A session is granted "hand-tracking" only if the device had hands or gaze-pinch when it began, so choose that before "enter_xr" for a page that draws hands (open --input hands). "status" says which input the device has.',
+    params: s.object({ input: s.choice('The kind of input.', INPUT_KINDS) }, ['input']),
+    async run(t, p) {
+      const kind = p.input as InputKind;
+      t.headset.setInput(kind);
+      const elapsedMs = await settle(t);
+      // A runtime that cannot say is taken to have granted the joints.
+      const joints = t.runtime?.sessionMode ? (t.runtime.handJointsGranted ?? true) : true;
+      return {
+        elapsedMs,
+        input: t.headset.input,
+        hands: { left: handState(t, 'left'), right: handState(t, 'right') },
+        ...(kind !== 'controllers' && !joints
+          ? {
+              note: 'The session under way was not granted "hand-tracking" (the page did not ask for it, or the device had controllers when the session began), so the page gets the hands without their joints: XRInputSource.hand is null. Start the session with this input for joints.',
+            }
+          : {}),
+      };
     },
   },
   {

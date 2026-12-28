@@ -119,33 +119,36 @@ nothing can be told apart from a click that never arrived.
 `unworn tools` prints all of them with every argument, and `unworn tools --json` prints the same as
 JSON Schema.
 
-| Command              | What it does                                                                                                                                                                      |
-| -------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `open`               | Open a page in a browser of its own, with the simulated headset as its WebXR device. `--device mixed-reality`, `virtual-reality` or `glasses`; `--enter` also starts the session. |
-| `close`              | Close the page and the browser.                                                                                                                                                   |
-| `enter_xr`           | Start the page's XR session by clicking its button, found by its name or its words; `--text` or `--selector` names another.                                                       |
-| `exit_xr`            | End the session from the device's side.                                                                                                                                           |
-| `status`             | The session, head, what the wearer is looking at, hands, tracking error, registration, timing, stage switches and the room, as numbers.                                           |
-| `room`               | The simulated room in the page's coordinates: its named places, and its flat surfaces (floor, walls, table tops) as rectangles.                                                   |
-| `wait`               | Let simulated time pass.                                                                                                                                                          |
-| `look`               | Turn the head by an angle: `--yaw` (left is positive) and `--pitch` (up is positive), in degrees.                                                                                 |
-| `look_at`            | Turn the head to look at a point: `--target x,y,z`. The result says what of the room is then in the middle of the view.                                                           |
-| `walk`               | Walk by a distance (`--forward`, `--right`) or to a point on the floor (`--to x,z`).                                                                                              |
-| `set_height`         | Crouch or stand: `--eye-height 1.05`, metres above the floor.                                                                                                                     |
-| `shake_head`         | Shake or nod quickly (`--axis yaw` or `pitch`), and report how well content stayed in place.                                                                                      |
-| `point`              | Aim a controller at what is seen at a pixel of the wearer's view (`--pixel x,y`) or at a point (`--target x,y,z`), and keep it there.                                             |
-| `reach`              | Move a hand to a point (`--target x,y,z`), as far as the arm reaches.                                                                                                             |
-| `rest_hand`          | Lower a hand, or hold it ready in front of the body (`--ready`).                                                                                                                  |
-| `click`              | Press a control and let go; with `--pixel` or `--target`, aim there first. The trigger is WebXR's `select`. The result lists the events the page was given.                       |
-| `press`, `release`   | Hold a control down, and let go: for dragging.                                                                                                                                    |
-| `thumbstick`         | Tilt a thumbstick and hold it: `--x` and `--y`, from −1 to 1.                                                                                                                     |
-| `set_stages`         | Switch stages of the headset's display path on or off (reprojection, lens correction…).                                                                                           |
-| `set_app_frame_time` | Set how long the app is taken to need for a frame, to see it at a low frame rate.                                                                                                 |
-| `screenshot`         | A picture: `--view wearer` (through the lens), `app` (the frame the page drew), `outside` (the simulated room with the wearer in it) or `page` (the browser window).              |
-| `record_start`       | Start recording a video of the wearer's view (or `--view app`, `outside`), in simulated time.                                                                                     |
-| `record_stop`        | End the recording: `--out run.webm` saves a video, `--out run.webp` an animated picture; a film strip of the run is saved beside it as `run.png`.                                 |
-| `evaluate`           | Run JavaScript in the page and return its value: `unworn evaluate "app.state"`.                                                                                                   |
-| `console`            | What the page wrote to its console, and its errors.                                                                                                                               |
+| Command              | What it does                                                                                                                                                                                                                                                        |
+| -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `open`               | Open a page in a browser of its own, with the simulated headset as its WebXR device. `--device mixed-reality`, `virtual-reality` or `glasses`; `--input controllers`, `hands` or `gaze-pinch`; `--enter` also starts the session.                                   |
+| `close`              | Close the page and the browser.                                                                                                                                                                                                                                     |
+| `enter_xr`           | Start the page's XR session by clicking its button, found by its name or its words; `--text` or `--selector` names another.                                                                                                                                         |
+| `exit_xr`            | End the session from the device's side.                                                                                                                                                                                                                             |
+| `status`             | The session, head, what the wearer is looking at, the kind of input, hands (what each holds, its shape, whether the headset tracks it), eyes, tracking error, registration, timing, stage switches and the room, as numbers.                                        |
+| `room`               | The simulated room in the page's coordinates: its named places, and its flat surfaces (floor, walls, table tops) as rectangles.                                                                                                                                     |
+| `wait`               | Let simulated time pass.                                                                                                                                                                                                                                            |
+| `look`               | Turn the head by an angle: `--yaw` (left is positive) and `--pitch` (up is positive), in degrees.                                                                                                                                                                   |
+| `look_at`            | Turn the head to look at a point: `--target x,y,z`. The result says what of the room is then in the middle of the view.                                                                                                                                             |
+| `walk`               | Walk by a distance (`--forward`, `--right`) or to a point on the floor (`--to x,z`).                                                                                                                                                                                |
+| `set_height`         | Crouch or stand: `--eye-height 1.05`, metres above the floor.                                                                                                                                                                                                       |
+| `shake_head`         | Shake or nod quickly (`--axis yaw` or `pitch`), and report how well content stayed in place.                                                                                                                                                                        |
+| `point`              | Aim a controller, or an empty hand, at what is seen at a pixel of the wearer's view (`--pixel x,y`) or at a point (`--target x,y,z`), and keep it there.                                                                                                            |
+| `reach`              | Move a hand to a point (`--target x,y,z`), as far as the arm reaches. An empty hand keeps the way it points, so a held pinch is carried.                                                                                                                            |
+| `rest_hand`          | Lower a hand, or hold it ready (`--ready`): a controller in front of the body, an empty hand up where the headset's cameras see it.                                                                                                                                 |
+| `click`              | Press a control and let go; with `--pixel` or `--target`, aim there first. The trigger is WebXR's `select`. With hands as input it is a pinch, aimed with the hand's ray (`hands`) or with the eyes (`gaze-pinch`). The result lists the events the page was given. |
+| `press`, `release`   | Hold a control down, and let go: for dragging. With hands as input, hold a pinch and open it.                                                                                                                                                                       |
+| `thumbstick`         | Tilt a thumbstick and hold it: `--x` and `--y`, from −1 to 1. Controllers only.                                                                                                                                                                                     |
+| `hand_shape`         | Give an empty hand a shape: `--shape open`, `relaxed`, `pinch`, `point` or `fist`.                                                                                                                                                                                  |
+| `look_eyes`          | Turn the eyes without turning the head: to a point (`--target x,y,z`), to what is seen at a pixel (`--pixel x,y`), or by angles in the head (`--yaw`, `--pitch`).                                                                                                   |
+| `set_input`          | Change the kind of input while a session runs: `--input controllers`, `hands` or `gaze-pinch`.                                                                                                                                                                      |
+| `set_stages`         | Switch stages of the headset's display path on or off (reprojection, lens correction…).                                                                                                                                                                             |
+| `set_app_frame_time` | Set how long the app is taken to need for a frame, to see it at a low frame rate.                                                                                                                                                                                   |
+| `screenshot`         | A picture: `--view wearer` (through the lens), `app` (the frame the page drew), `outside` (the simulated room with the wearer in it) or `page` (the browser window).                                                                                                |
+| `record_start`       | Start recording a video of the wearer's view (or `--view app`, `outside`), in simulated time.                                                                                                                                                                       |
+| `record_stop`        | End the recording: `--out run.webm` saves a video, `--out run.webp` an animated picture; a film strip of the run is saved beside it as `run.png`.                                                                                                                   |
+| `evaluate`           | Run JavaScript in the page and return its value: `unworn evaluate "app.state"`.                                                                                                                                                                                     |
+| `console`            | What the page wrote to its console, and its errors.                                                                                                                                                                                                                 |
 
 `enter_xr` looks first for the buttons that three.js, A-Frame and Babylon.js make (checked with
 three.js r188, A-Frame 1.8.0 and Babylon.js 9.40.0) and for the name `<model-viewer>` gives its
@@ -223,6 +226,31 @@ If `events` has `select` in it and the app did nothing, the page was told and th
 it did with the event: most often a ray built from the controller's position in the wrong
 coordinates. If `events` is empty, no session is running or the control is not the one the app
 listens for (`--button squeeze`).
+
+### Hands and eyes as input
+
+A headset is opened with one of three kinds of input: `--input controllers` (the default), `hands`
+or `gaze-pinch`. The commands stay the same, so one script tests a page on all three.
+
+- With `hands`, each empty hand is an input source with a ray along its index finger. `click` aims
+  that ray and pinches thumb and index finger; `press` and `release` hold the pinch.
+- With `gaze-pinch`, the page has no input source until a pinch. `click --pixel` and
+  `click --target` turn the eyes there and pinch: the page gets a `transient-pointer` whose ray
+  starts between the eyes, for as long as the pinch lasts. While a pinch is held, `reach` moves
+  its ray with the hand.
+- The headset tracks a hand only while its tracking cameras see it. `status` says so for each
+  hand (`tracked`), and a command that pinches with a hand the headset does not see says so in a
+  `note`. `click` and `press` hold an unseen hand up first.
+
+```bash
+unworn open http://localhost:5173/ --input hands --enter
+unworn click --pixel 480,520          # a pinch, with the right hand's ray on what is seen there
+unworn set_input --input gaze-pinch   # the same page, with the eyes and a pinch
+unworn click --pixel 480,520
+```
+
+[hand-input.md](hand-input.md) has what a page receives in each kind, and where each rule comes
+from.
 
 On a device that sees the room, `status` and every command that moves the head report `gaze`: the
 point of the room in the middle of the wearer's view, its distance, and the name of the surface if
@@ -360,9 +388,10 @@ unworn.commands; // every command with the JSON Schema of its arguments
 wearer, the hands, the tracker, every measurement. Options of `install()` are documented in
 [`src/browser/unworn.ts`](../src/browser/unworn.ts).
 
-Without `clock: 'manual'`, time follows the display, the wearer's view is shown over the page
-during a session, and the mouse and keyboard move the wearer: the mouse points the right controller
-and clicks its trigger, right-drag or the arrow keys look around, W A S D walk, Esc ends the
+Without `clock: 'manual'`, time follows the display, the wearer's view is shown over the page during
+a session, and the mouse and keyboard move the wearer: the mouse points the right controller and
+clicks its trigger (the right hand and a pinch with `input: 'hands'`; the eyes and a pinch with
+`input: 'gaze-pinch'`), right-drag or the arrow keys look around, W A S D walk, Esc ends the
 session.
 
 ## In a test suite
@@ -396,15 +425,16 @@ test('the trigger switches the cube that is pointed at', async () => {
 });
 ```
 
-`HeadsetPage.open()` takes the options of `unworn open` (`device`, `tracking`, `seed`, `clock`,
-`renderScale`, `headless`, the window's `width` and `height`…), and the page has `enterXR()`,
-`exitXR()`, `command(name, arguments)` for every command in the table above, `screenshot()`,
-`startRecording()` and `stopRecording()` (the video and the film strip as buffers, and with
-`{ animation: true }` the animated picture too), `evaluate()`
-for JavaScript in the page, `logs()` and `newErrors()` for what the page reported, and `close()`. `commands` is the list of commands with the JSON Schema of their arguments. The
-module is an ES module with type declarations, has no dependencies, and starts the Chrome,
-Chromium or Edge that is installed, over the Chrome DevTools Protocol. On a machine with no
-graphics card, pass `renderScale: 0.25` ([see above](#on-a-machine-with-no-graphics-card)).
+`HeadsetPage.open()` takes the options of `unworn open` (`device`, `tracking`, `features`, `input`,
+`seed`, `clock`, `renderScale`, `headless`, the window's `width` and `height`…), and the page has
+`enterXR()`, `exitXR()`, `command(name, arguments)` for every command in the table above,
+`screenshot()`, `startRecording()` and `stopRecording()` (the video and the film strip as buffers,
+and with `{ animation: true }` the animated picture too), `evaluate()` for JavaScript in the page,
+`logs()` and `newErrors()` for what the page reported, and `close()`. `commands` is the list of
+commands with the JSON Schema of their arguments. The module is an ES module with type declarations,
+has no dependencies, and starts the Chrome, Chromium or Edge that is installed, over the Chrome
+DevTools Protocol. On a machine with no graphics card, pass `renderScale: 0.25` ([see
+above](#on-a-machine-with-no-graphics-card)).
 
 The same simulated headset can also be loaded by the page itself:
 `import { install } from 'unworn/browser'`, or the script `unworn/unworn.js`
@@ -443,12 +473,12 @@ await page.evaluate(() => app.state.switched); // the page is Playwright's as be
 
 With Puppeteer it is the same but for the first lines (`puppeteer.launch()`, `browser.newPage()`).
 `attach()` takes the options of `HeadsetPage.open()` that are about the headset (`device`,
-`tracking`, `features`, `clock`, `seed`, `renderScale`, `depthTexture`), and `overlay: true` to
-watch in a browser with a window. What it returns has `command()`, `enterXR()`, `exitXR()`,
+`tracking`, `features`, `input`, `clock`, `seed`, `renderScale`, `depthTexture`), and `overlay:
+true` to watch in a browser with a window. What it returns has `command()`, `enterXR()`, `exitXR()`,
 `screenshot()`, `startRecording()`, `stopRecording()` and `presenting()`, as `HeadsetPage` has; the
 page's console, its errors and its own screenshots stay with the driver. Call it before the page is
-loaded, since a page asks for `navigator.xr` as it starts; a command sent to a page that was
-loaded earlier says so.
+loaded, since a page asks for `navigator.xr` as it starts; a command sent to a page that was loaded
+earlier says so.
 
 The page needs WebGL 2. Where the browser has no graphics card (continuous integration), Chrome
 draws WebGL in software only when it is started with `--enable-unsafe-swiftshader`
@@ -462,15 +492,16 @@ have not been tried.
 ## What is simulated, and what is not
 
 The page is given what a device would give it: poses that are predictions for the moment the frame
-will be shown, frames at the display's rate, controllers on arms. With `--tracking vio` the head
-pose comes from the headset's own tracker, working from simulated cameras and an inertial sensor,
-and carries its error (millimetres, and tenths of a degree); the default gives the page the exact
-pose, which is what a test of an app usually wants. With `--features images` as well, the tracker
-finds the points it follows in pictures that those cameras take of the room, which costs about
-10 ms of real time for each exposure with a graphics card and about ten times that without;
+will be shown, frames at the display's rate, controllers or empty hands on arms. With `--tracking
+vio` the head pose comes from the headset's own tracker, working from simulated cameras and an
+inertial sensor, and carries its error (millimetres, and tenths of a degree); the default gives the
+page the exact pose, which is what a test of an app usually wants. With `--features images` as well,
+the tracker finds the points it follows in pictures that those cameras take of the room, which costs
+about 10 ms of real time for each exposure with a graphics card and about ten times that without;
 `status` says which is in use (`tracking.features`). [The README](../README.md#what-works-today)
 lists the stand-ins that remain, and [docs/webxr.md](webxr.md) what the WebXR layer does and does
 not offer.
 
-Not there yet: hand tracking as input (controllers only), and starting a session on a page that
-has no button to click (use `evaluate` to call the page's own code).
+Not there yet: the wearer's hands in the camera video and the depth image, hand tracking from the
+headset's own camera images (the joints come from a labelled stand-in), and starting a session on a
+page that has no button to click (use `evaluate` to call the page's own code).

@@ -29,6 +29,7 @@ import { HeadsetView, type Rect } from '../gl/headset-view.js';
 import { TrackingCameraRenderer } from '../gl/tracking-cameras.js';
 import { WorldRenderer } from '../gl/world-renderer.js';
 import { Headset, type EyeName } from '../headset/headset.js';
+import type { InputKind } from '../headset/hand-input.js';
 import { HeadsetRuntime } from '../headset/xr-runtime.js';
 import { pose } from '../math/index.js';
 import { NS_PER_MS } from '../sim/clock.js';
@@ -83,6 +84,15 @@ export interface UnwornOptions {
    * about a second of simulated time to start, and its poses carry its error.
    */
   tracking?: 'stand-in' | 'vio';
+  /**
+   * The kind of input the device has. `'controllers'` (default): a controller
+   * in each hand. `'hands'`: empty hands that the headset tracks; each is an
+   * input source that points a ray and selects by pinching, with its joints
+   * for a session that was granted `'hand-tracking'`. `'gaze-pinch'`: the eyes
+   * aim and a pinch selects, through an input source that lasts as long as the
+   * pinch. The `set_input` command changes it later. See docs/hand-input.md.
+   */
+  input?: InputKind;
   /**
    * With `tracking: 'vio'`, where the tracker gets the points it follows.
    * `'emulated'` (default): from a stand-in for the tracking cameras, which
@@ -199,8 +209,16 @@ function nextTask(): Promise<void> {
   });
 }
 
-const HINT =
-  'Move the mouse to point · click for the trigger · right-drag or arrow keys to look · W A S D to walk · Esc to leave';
+/** What the mouse and the keys do, shown for a moment when the wearer's view appears. */
+function hintFor(input: InputKind): string {
+  const aim =
+    input === 'gaze-pinch'
+      ? 'Move the mouse to look with the eyes · click to pinch'
+      : input === 'hands'
+        ? 'Move the mouse to point the hand · click to pinch'
+        : 'Move the mouse to point · click for the trigger';
+  return `${aim} · right-drag or arrow keys to look · W A S D to walk · Esc to leave`;
+}
 
 export class Unworn {
   readonly headset: Headset;
@@ -218,6 +236,7 @@ export class Unworn {
       | 'seed'
       | 'tracking'
       | 'features'
+      | 'input'
       | 'pinned'
       | 'renderScale'
       | 'depthTexture'
@@ -323,6 +342,7 @@ export class Unworn {
       world,
       seed: options.seed ?? 1,
       tracking,
+      input: options.input ?? 'controllers',
       sensors: this.trackingCameras ? { images: this.trackingCameras } : undefined,
       tracker: this.trackingCameras ? { frontEnd: { clock: realNow } } : undefined,
     });
@@ -842,7 +862,7 @@ export class Unworn {
     if (this.options.controls) {
       const hint = document.createElement('div');
       hint.className = 'hint';
-      hint.textContent = HINT;
+      hint.textContent = hintFor(this.headset.input);
       shadow.append(hint);
       const timer = setTimeout(() => hint.classList.add('gone'), 7000);
       this.cleanups.push(() => clearTimeout(timer));
@@ -934,11 +954,20 @@ export class Unworn {
     const ray = this.rayAt(clientX, clientY);
     if (!ray) return;
     const reach = 3;
-    this.headset.hands.aimAt('right', [
+    const target: [number, number, number] = [
       ray.origin[0] + ray.direction[0] * reach,
       ray.origin[1] + ray.direction[1] * reach,
       ray.origin[2] + ray.direction[2] * reach,
-    ]);
+    ];
+    if (this.headset.input === 'gaze-pinch') {
+      // The eyes aim on this device: the hand only has to be where the headset sees it.
+      this.headset.wearer.lookWithEyesAt(target);
+      if (!this.headset.handInput.state('right').tracked && !this.headset.hands.busy) {
+        this.headset.hands.enqueue('right', { type: 'ready' });
+      }
+      return;
+    }
+    this.headset.hands.aimAt('right', target);
   }
 
   private attachControls(canvas: HTMLCanvasElement): void {

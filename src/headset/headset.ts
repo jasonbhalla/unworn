@@ -54,6 +54,9 @@ import { Hands, type HandsConfig } from '../sim/hands.js';
 import { Wearer, type WearerConfig } from '../sim/wearer.js';
 import type { World } from '../sim/world.js';
 import { RelativeTruthControllerTracker, type ControllerTracker } from './controllers.js';
+import { TruthEyeTracker, type EyeTracker } from './eye-tracking.js';
+import { HandInput, type InputKind } from './hand-input.js';
+import { RelativeTruthHandTracker, type HandTracker } from './hand-tracking.js';
 import { GroundTruthTracker, type HeadTracker } from './tracker.js';
 import { TrackingSensors, type TrackingSensorsOptions } from '../sim/tracking-sensors.js';
 import { VioHeadTracker, type VioHeadTrackerOptions } from './vio-tracker.js';
@@ -101,6 +104,13 @@ export interface HeadsetOptions {
   wearer?: Partial<WearerConfig>;
   /** Settings for the wearer's hands. */
   hands?: Partial<HandsConfig>;
+  /**
+   * The kind of input the device has. `'controllers'` (default): a controller
+   * in each hand. `'hands'`: the hands are empty and tracked; each points a
+   * ray and selects by pinching. `'gaze-pinch'`: the hands are empty, the eyes
+   * aim and a pinch selects. `setInput()` changes it later.
+   */
+  input?: InputKind;
   /**
    * How the headset knows where the head is. `'vio'`: its own tracker, working
    * from the simulated inertial sensor and tracking cameras. `'stand-in'`
@@ -301,6 +311,13 @@ export class Headset {
   readonly sensors: TrackingSensors | null;
   /** What answers "where are the controllers, and what is pressed?" for the app. */
   controllerTracker: ControllerTracker;
+  /** What answers "where are the joints of each hand?", for a device whose input is the hands. */
+  handTracker: HandTracker;
+  /** What answers "which way do the eyes look?", for a device whose input is the eyes and a pinch. */
+  eyeTracker: EyeTracker;
+  /** What the headset makes of the tracked hands: pinches, pointing rays, grips. */
+  readonly handInput: HandInput;
+  private inputKind: InputKind;
   /**
    * Whether the compositor shows the see-through cameras' video (on a device
    * that has them). An app that covers the whole view, such as a
@@ -355,7 +372,12 @@ export class Headset {
       seed: options.seed ?? 1,
       ...options.wearer,
     });
-    this.hands = new Hands(this.wearer, { seed: options.seed ?? 1, ...options.hands });
+    this.inputKind = options.input ?? 'controllers';
+    this.hands = new Hands(this.wearer, {
+      seed: options.seed ?? 1,
+      holding: this.inputKind === 'controllers' ? 'controller' : 'nothing',
+      ...options.hands,
+    });
     if (options.tracking === 'vio') {
       this.sensors = new TrackingSensors(
         this.wearer,
@@ -374,6 +396,19 @@ export class Headset {
       this.hands,
       () => this.tracker,
     );
+    this.handTracker = new RelativeTruthHandTracker(
+      this.wearer,
+      this.hands,
+      () => this.tracker,
+      profile.tracking.cameras,
+    );
+    this.eyeTracker = new TruthEyeTracker(this.wearer);
+    this.handInput = new HandInput(
+      () => this.handTracker,
+      () => this.eyeTracker,
+      () => this.tracker,
+    );
+    if (this.inputKind !== 'controllers') this.handInput.step(0);
     const table = options.world.anchors.tableTop ?? [0, 1, 0];
     this.probe = options.probe ?? v3.vec3(table[0], table[1], table[2]);
 
@@ -413,6 +448,8 @@ export class Headset {
         this.sensors?.step(t);
         this.tracker.step?.(t);
         this.placeTracker(t);
+        // Hands are looked for only by a device that uses them.
+        if (this.inputKind !== 'controllers') this.handInput.step(t);
       },
       { priority: 0 },
     );
@@ -427,6 +464,26 @@ export class Headset {
       priority: 30,
     });
     s.every('refresh', this.refreshNs, (t) => this.refresh(t), { priority: 40 });
+  }
+
+  // ---------------------------------------------------------------------- input
+
+  /** The kind of input the device has now. */
+  get input(): InputKind {
+    return this.inputKind;
+  }
+
+  /**
+   * Change the kind of input: the wearer picks the controllers up or puts them
+   * down, and the device goes by them or by the hands from the next step on.
+   */
+  setInput(kind: InputKind): void {
+    this.inputKind = kind;
+    const holding = kind === 'controllers' ? 'controller' : 'nothing';
+    this.hands.setHolding('left', holding);
+    this.hands.setHolding('right', holding);
+    if (kind === 'controllers') this.handInput.stop();
+    else this.handInput.step(this.nowNs);
   }
 
   // --------------------------------------------------------------------- timing
