@@ -2,6 +2,11 @@
 
 **A complete AR/VR headset in software, running in a browser tab.** Head and hand tracking, room mapping, display and lenses, each built from scratch and open to explore. Switch a part off and see what breaks.
 
+<p align="center">
+  <img src="docs/images/tour.webp" width="440" alt="The explorer's guided tour. The wearer of the simulated headset looks at a virtual globe above a real table and shakes their head. A card names the part of the headset that is switched off, and a number says how far the picture is off: without pose prediction the picture trails the head, without reprojection the globe jumps, without camera reprojection the room swims, without lens correction straight lines bow. With everything back on, the globe holds still.">
+</p>
+<p align="center"><sub>The explorer's guided tour: one part of the headset switched off at a time. Frames of the page a tenth of a second apart, seven of the tour's eleven steps.</sub></p>
+
 > **Status: early, and moving.** What works today: the display pipeline (a simulated wearer in a
 > simulated room, see-through cameras, and a compositor with pose prediction, reprojection and lens
 > correction feeding a panel behind a lens, all on one simulated clock, with every stage switchable
