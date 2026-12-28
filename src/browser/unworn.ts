@@ -37,6 +37,8 @@ import { NS_PER_MS } from '../sim/clock.js';
 import { createLivingRoom } from '../sim/room.js';
 import type { World } from '../sim/world.js';
 import { installWebXR } from '../webxr/install.js';
+import { PageTimers } from './page-timers.js';
+import { realClearTimeout, realSetTimeout } from './real-timers.js';
 import { Recorder, type AnimationOptions, type RecorderResult } from './recorder.js';
 import type {
   RuntimeDepthTextureEncoding,
@@ -107,10 +109,14 @@ export interface UnwornOptions {
    */
   features?: 'emulated' | 'images';
   /**
-   * What `performance.now()` tells the page. `'simulated'` gives the headset's
-   * clock, so that an app which times its animation with it moves in step with
-   * the frames it is given; `'real'` leaves it alone. Default: `'simulated'`
-   * with the manual clock, `'real'` otherwise.
+   * Which clock the page's own time follows. `'simulated'`: the headset's
+   * clock, so that an app which times its animation or waits with a timer
+   * moves in step with the frames it is given. `performance.now()` reads the
+   * headset's clock from the start; `setTimeout`, `setInterval`, `Date.now()`
+   * and `new Date()` follow it for as long as an immersive session runs, and
+   * are the browser's own before and after one, so that a page loads as it
+   * always does. `'real'` leaves them all alone. Default: `'simulated'` with
+   * the manual clock, `'real'` otherwise.
    */
   pageTime?: 'simulated' | 'real';
   /**
@@ -174,6 +180,8 @@ export interface Recording extends Omit<RecorderResult, 'video' | 'animation'> {
 
 /** The most frames one recording holds: two minutes at 30 a second. */
 const MAX_RECORDED_FRAMES = 3600;
+/** Where the page's timers come among the events of one instant: after all of the headset's. */
+const PAGE_TIMER_PRIORITY = 1000;
 /** How early a recorded frame may be taken, microseconds. */
 const EARLY_US = 500;
 
@@ -245,6 +253,8 @@ export class Unworn {
   >;
   private readonly uninstallWebXR: () => void;
   private restorePageTime: (() => void) | null = null;
+  /** The page's timers and date, while they can follow the headset's clock. */
+  private pageTimers: PageTimers | null = null;
   /** The real clock, ms: `performance.now()` as it was before this page's time was simulated. */
   private realNow: () => number = () => Date.now();
   /** When the page's own tasks last had their turn, and how long that took, in real ms. */
@@ -386,19 +396,34 @@ export class Unworn {
     if (this.options.pageTime === 'simulated') this.simulatePageTime();
   }
 
-  /** Make `performance.now()` read the headset's clock, until `uninstall()`. */
+  /**
+   * Make `performance.now()` read the headset's clock, and the page's timers
+   * and date follow it while a session runs, until `uninstall()`.
+   */
   private simulatePageTime(): void {
-    const clock = globalThis.performance;
-    if (!clock) return;
-    const real = clock.now.bind(clock);
-    this.realNow = real;
-    const own = Object.getOwnPropertyDescriptor(clock, 'now');
-    Object.defineProperty(clock, 'now', {
-      configurable: true,
-      writable: true,
-      value: () => this.headset.nowNs / NS_PER_MS,
+    const scheduler = this.headset.scheduler;
+    const timers = new PageTimers({
+      nowNs: () => scheduler.nowNs,
+      // After everything else that falls at the same instant: a frame due then comes first.
+      at: (tNs, fn) => scheduler.at('page timer', tNs, fn, PAGE_TIMER_PRIORITY),
+      runDue: () => scheduler.advanceBy(0),
     });
+    timers.install();
+    this.pageTimers = timers;
+    const clock = globalThis.performance;
+    const own = clock && Object.getOwnPropertyDescriptor(clock, 'now');
+    if (clock) {
+      this.realNow = clock.now.bind(clock);
+      Object.defineProperty(clock, 'now', {
+        configurable: true,
+        writable: true,
+        value: () => this.headset.nowNs / NS_PER_MS,
+      });
+    }
     this.restorePageTime = () => {
+      timers.uninstall();
+      this.pageTimers = null;
+      if (!clock) return;
       if (own) Object.defineProperty(clock, 'now', own);
       else delete (clock as { now?: unknown }).now;
     };
@@ -459,6 +484,8 @@ export class Unworn {
   private async yieldToPage(): Promise<void> {
     const before = this.realNow();
     await nextTask();
+    // A timer the page set for "at once" while its work ran is part of that work.
+    this.pageTimers?.runDue();
     this.lastYield = this.realNow();
     this.yieldCost = this.lastYield - before;
     this.owesYield = false;
@@ -490,9 +517,9 @@ export class Unworn {
     while (this.raf && this.headset.nowNs < target) {
       const before = this.headset.nowNs;
       await new Promise<void>((resolve) => {
-        const timer = setTimeout(resolve, 250);
+        const timer = realSetTimeout(resolve, 250);
         requestAnimationFrame(() => {
-          clearTimeout(timer);
+          realClearTimeout(timer);
           resolve();
         });
       });
@@ -822,6 +849,7 @@ export class Unworn {
   }
 
   private sessionStarted(_mode: XRImmersiveSessionMode): void {
+    this.pageTimers?.enter();
     this.ensureView();
     if (this.options.overlay) this.showOverlay();
     this.lastTick = 0;
@@ -829,6 +857,7 @@ export class Unworn {
   }
 
   private sessionEnded(): void {
+    this.pageTimers?.leave();
     this.appSpace = null;
     if (this.raf) cancelAnimationFrame(this.raf);
     this.raf = 0;
@@ -906,8 +935,8 @@ export class Unworn {
       hint.className = 'hint';
       hint.textContent = hintFor(this.headset.input);
       shadow.append(hint);
-      const timer = setTimeout(() => hint.classList.add('gone'), 7000);
-      this.cleanups.push(() => clearTimeout(timer));
+      const timer = realSetTimeout(() => hint.classList.add('gone'), 7000);
+      this.cleanups.push(() => realClearTimeout(timer));
       this.attachControls(this.canvas);
     }
     document.documentElement.append(root);

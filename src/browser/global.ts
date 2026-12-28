@@ -11,8 +11,9 @@
  * Options come from `data-` attributes of the script tag
  * (`data-device="glasses"`, `data-clock="manual"`, `data-tracking="vio"`,
  * `data-features="images"`, `data-input="hands"`, `data-seed="7"`,
- * `data-render-scale="0.5"`, `data-overlay="false"`, `data-controls="false"`), or from
- * an object in `window.UNWORN_OPTIONS` set before the script runs.
+ * `data-render-scale="0.5"`, `data-page-time="real"`, `data-overlay="false"`,
+ * `data-controls="false"`), or from an object in `window.UNWORN_OPTIONS` set before the
+ * script runs.
  * `data-install="false"` only defines `window.Unworn`.
  */
 
@@ -35,6 +36,7 @@ function fromAttributes(data: DOMStringMap): UnwornOptions {
     options.renderScale = Number(data.renderScale);
   if (data.depthTexture === 'raw' || data.depthTexture === 'depth-buffer')
     options.depthTexture = data.depthTexture;
+  if (data.pageTime === 'real' || data.pageTime === 'simulated') options.pageTime = data.pageTime;
   if (data.overlay !== undefined) options.overlay = data.overlay !== 'false';
   if (data.controls !== undefined) options.controls = data.controls !== 'false';
   return options;

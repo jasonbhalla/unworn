@@ -71,10 +71,23 @@ always does, and `enter_xr` clicks its own button, as a person would.
 
 **Time moves only while a command runs.** The simulation has its own clock. `look`, `walk`, `click`
 and the rest let it run for as long as the motion takes (a head does not turn in no time) and stop
-it again; `wait` lets it run for a given time. Between commands nothing moves, however long the
-gap. The page is woken for every frame of the display in that time, 90 a second on the headsets,
-each with the head pose a device would predict for it. `performance.now()` in the page reads the
-same clock, so an app that times its animation with it moves in step.
+it again; `wait` lets it run for a given time. Between commands nothing moves, however long the gap.
+The page is woken for every frame of the display in that time, 90 a second on the headsets, each
+with the head pose a device would predict for it. `performance.now()` in the page reads the same
+clock, so an app that times its animation with it moves in step.
+
+**The page's timers wait for the same clock.** For as long as a session runs, `setTimeout`,
+`setInterval`, `Date.now()` and `new Date()` in the page follow simulated time too. A door that the
+app closes three seconds after a click closes during the `wait --ms 3000` that follows, at its exact
+instant between two frames, however fast or slow the machine is; an error its timer throws comes
+back with that command. A timer with no delay still runs at once. Before a session starts and after
+it ends they are the browser's own, so a page loads as it always does; a timer that is still waiting
+when the session ends goes on in real time. What takes real time is not made faster: a file that is
+still on its way arrives when it arrives, so wait for it in your own script before the next command.
+`--page-time real` on `open` (`pageTime: 'real'` in a script) leaves all of the page's clocks alone.
+Not on the simulated clock: `requestAnimationFrame` of the window (the session has its own),
+`requestIdleCallback`, timers in workers and in frames inside the page, CSS animations, and video
+and audio.
 
 **The same commands give the same run.** The wearer's sway, the sensors' noise and the hands'
 tremor come from a seed, not from chance, and nothing depends on how fast the machine is. Two runs
@@ -329,8 +342,8 @@ browser tests run at a quarter of the size for that reason.
 Two things are done differently where nobody watches (a browser with no window): of the frames a
 page draws, only those that can still be on the display when a command returns are copied into the
 headset, and where handing the page's canvas over to the browser is slow, the page's own tasks
-(timers, messages) get their turn less often than after every frame. Neither changes what the
-commands report.
+(messages, work that waits on a promise) get their turn less often than after every frame. Neither
+changes what the commands report.
 
 `--software` draws the page's WebGL in software on a machine that has a graphics card, to get the
 pictures a machine without one gets. (The times above are for no graphics card at all, which is
@@ -436,8 +449,8 @@ test('the trigger switches the cube that is pointed at', async () => {
 ```
 
 `HeadsetPage.open()` takes the options of `unworn open` (`device`, `tracking`, `features`, `input`,
-`seed`, `clock`, `renderScale`, `headless`, the window's `width` and `height`…), and the page has
-`enterXR()`, `exitXR()`, `command(name, arguments)` for every command in the table above,
+`seed`, `clock`, `pageTime`, `renderScale`, `headless`, the window's `width` and `height`…), and the
+page has `enterXR()`, `exitXR()`, `command(name, arguments)` for every command in the table above,
 `screenshot()`, `startRecording()` and `stopRecording()` (the video and the film strip as buffers,
 and with `{ animation: true }` the animated picture too), `evaluate()` for JavaScript in the page,
 `logs()` and `newErrors()` for what the page reported, and `close()`. `readPixels(picture)` reads a
@@ -485,12 +498,12 @@ await page.evaluate(() => app.state.switched); // the page is Playwright's as be
 
 With Puppeteer it is the same but for the first lines (`puppeteer.launch()`, `browser.newPage()`).
 `attach()` takes the options of `HeadsetPage.open()` that are about the headset (`device`,
-`tracking`, `features`, `input`, `clock`, `seed`, `renderScale`, `depthTexture`), and `overlay:
-true` to watch in a browser with a window. What it returns has `command()`, `enterXR()`, `exitXR()`,
-`screenshot()`, `startRecording()`, `stopRecording()` and `presenting()`, as `HeadsetPage` has; the
-page's console, its errors and its own screenshots stay with the driver. Call it before the page is
-loaded, since a page asks for `navigator.xr` as it starts; a command sent to a page that was loaded
-earlier says so.
+`tracking`, `features`, `input`, `clock`, `seed`, `renderScale`, `depthTexture`, `pageTime`), and
+`overlay: true` to watch in a browser with a window. What it returns has `command()`, `enterXR()`,
+`exitXR()`, `screenshot()`, `startRecording()`, `stopRecording()` and `presenting()`, as
+`HeadsetPage` has; the page's console, its errors and its own screenshots stay with the driver. Call
+it before the page is loaded, since a page asks for `navigator.xr` as it starts; a command sent to a
+page that was loaded earlier says so.
 
 The page needs WebGL 2. Where the browser has no graphics card (continuous integration), Chrome
 draws WebGL in software only when it is started with `--enable-unsafe-swiftshader`

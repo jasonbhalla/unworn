@@ -134,6 +134,10 @@ const browserTools: ToolSpec[] = [
           ['depth-buffer', 'raw'],
           'depth-buffer',
         ),
+        pageTime: s.choice(
+          'Which clock the page\'s own time follows. "simulated" (the default with the manual clock): performance.now() reads the headset\'s clock, and for as long as a session runs so do setTimeout, setInterval, Date.now() and new Date(), so that a timer in the app fires at its simulated instant, between the frames around it. "real" (the default with clock "realtime"): they stay the browser\'s own.',
+          ['simulated', 'real'],
+        ),
         width: s.integer('Width of the browser window in pixels.', {
           minimum: 320,
           maximum: 3840,
@@ -407,6 +411,7 @@ export class Toolbox {
       seed: a.seed,
       renderScale: a.renderScale,
       depthTexture: a.depthTexture,
+      pageTime: a.pageTime,
       width: a.width,
       height: a.height,
       headless: a.headed !== true,

@@ -63,6 +63,13 @@ export interface OpenOptions extends LaunchOptions {
    * Depth Sensing Module describes it).
    */
   depthTexture?: 'depth-buffer' | 'raw';
+  /**
+   * Which clock the page's own time follows. `'simulated'` (default with the manual clock):
+   * `performance.now()` reads the headset's clock, and for as long as a session runs so do
+   * `setTimeout`, `setInterval`, `Date.now()` and `new Date()`. `'real'` (default with
+   * `clock: 'realtime'`) leaves them the browser's own.
+   */
+  pageTime?: 'simulated' | 'real';
   /** How long to wait for the page to load, ms. Default 30 000. */
   timeoutMs?: number;
   /**
@@ -166,6 +173,8 @@ export class HeadsetPage extends HeadsetControls {
         seed: options.seed ?? 1,
         renderScale: options.renderScale ?? 1,
         depthTexture: options.depthTexture ?? 'depth-buffer',
+        // Left out, the page decides by its clock.
+        pageTime: options.pageTime,
         // With a window, a person watches the wearer's view over the page and can take the
         // controls; without one there is nobody to, and drawing it would only cost time.
         overlay: !headless,

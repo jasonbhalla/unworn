@@ -45,6 +45,7 @@ export interface AttachOptions extends Pick<
   | 'seed'
   | 'renderScale'
   | 'depthTexture'
+  | 'pageTime'
   | 'bundle'
 > {
   /**
@@ -121,6 +122,7 @@ export async function attach(
     seed: options.seed ?? 1,
     renderScale: options.renderScale ?? 1,
     depthTexture: options.depthTexture ?? 'depth-buffer',
+    pageTime: options.pageTime,
     overlay: watched,
     controls: watched,
     pictures: watched ? 'always' : 'when-needed',

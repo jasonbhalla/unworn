@@ -783,7 +783,7 @@ export const commands: readonly CommandDefinition[] = [
     name: 'wait',
     summary: 'Let simulated time pass.',
     details:
-      'The page is woken for every frame that falls in that time, exactly as on the device. Time does not pass between commands, so this is how an animation or a timer in the app gets to run.',
+      'The page is woken for every frame that falls in that time, exactly as on the device. Time does not pass between commands, so this is how an animation or a timer in the app gets to run: while a session runs, setTimeout, setInterval and the date of the page follow simulated time, like performance.now(), and a timer fires at its instant between two frames. (Opened with page time "real", they follow the real clock.)',
     params: s.object(
       {
         ms: s.number('How long, in milliseconds of simulated time.', {

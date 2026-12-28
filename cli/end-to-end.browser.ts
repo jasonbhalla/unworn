@@ -37,6 +37,7 @@ const bundle = readFileSync(here('../dist/unworn.js'), 'utf8');
 const cli = here('../dist/cli.mjs');
 const fixture = readFileSync(here('./testing/app.html'));
 const card = readFileSync(here('./testing/layer.html'));
+const timersPage = readFileSync(here('./testing/timers.html'));
 
 let server: Server;
 let url: string;
@@ -50,6 +51,9 @@ beforeAll(async () => {
     } else if (path === '/layer.html') {
       response.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
       response.end(card);
+    } else if (path === '/timers.html') {
+      response.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+      response.end(timersPage);
     } else {
       response.writeHead(404).end();
     }
@@ -767,6 +771,117 @@ describe('opening pages', () => {
 });
 
 // What an XRWebGLLayer gives a page to draw into, seen from both ends: the page in
+// `testing/timers.html` waits with `setTimeout` and `setInterval` and reads the date, and writes
+// down what `performance.now()` and `Date.now()` said each time.
+describe("the page's timers and date", () => {
+  type Entry = { what: string; at: number; date: number };
+  const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+  const entries = async (page: HeadsetPage) => (await page.evaluate('window.log')) as Entry[];
+  const happened = async (page: HeadsetPage) =>
+    (await entries(page)).map((entry) => entry.what).filter((what) => what !== 'frame');
+
+  it("are the browser's own before a session and after it, and the headset's during it", async () => {
+    const page = await open({ url: `${url}timers.html`, device: 'virtual-reality' });
+    try {
+      // Before a session the page is an ordinary page: a timer needs no command to run, and
+      // the date is today's.
+      expect(await page.evaluate('new Promise((r) => setTimeout(() => r("ran"), 30))')).toBe('ran');
+      expect(Math.abs(((await page.evaluate('Date.now()')) as number) - Date.now())).toBeLessThan(
+        10_000,
+      );
+
+      await page.enterXR();
+      await page.evaluate('window.startTimers()');
+      // Timers with no delay ran at once, with no command to move time on.
+      await sleep(300);
+      expect((await happened(page)).slice(-4)).toEqual(['set', 'chain 1', 'chain 2', 'chain 3']);
+      // Nothing else did, however much real time passes: and the date stands still.
+      const before = (await page.evaluate('({ date: Date.now(), now: performance.now() })')) as {
+        date: number;
+        now: number;
+      };
+      await sleep(700);
+      expect(await page.evaluate('({ date: Date.now(), now: performance.now() })')).toEqual(before);
+      expect((await happened(page)).at(-1)).toBe('chain 3');
+      expect(page.newErrors()).toEqual([]);
+
+      // 250 ms of simulated time: two turns of the interval, and the date is 250 ms on.
+      await page.command('wait', { ms: 250 });
+      expect((await happened(page)).slice(-2)).toEqual(['interval 100', 'interval 100']);
+      expect(await page.evaluate('Date.now()')).toBe(before.date + 250);
+
+      // The timer that throws: the command that carried time past it reports the error, and
+      // the timers after it ran all the same.
+      await page.command('wait', { ms: 350 });
+      expect(page.newErrors().join(' ')).toContain('thrown by a timer');
+      expect((await happened(page)).slice(-6)).toEqual([
+        'interval 100',
+        'interval 100',
+        'interval 100',
+        'after the error',
+        'interval 100',
+        'timeout 500',
+      ]);
+
+      // Each ran at its own instant of simulated time, between the frames around it.
+      const log = await entries(page);
+      const set = log.find((entry) => entry.what === 'set')!;
+      const at = (what: string) =>
+        log.filter((entry) => entry.what === what).map((entry) => Math.round(entry.at - set.at));
+      expect(at('interval 100')).toEqual([100, 200, 300, 400]);
+      expect(at('after the error')).toEqual([301]);
+      expect(at('timeout 500')).toEqual([500]);
+      const timeout = log.findIndex((entry) => entry.what === 'timeout 500');
+      const frames = log.filter((entry) => entry.what === 'frame');
+      const period = frames[frames.length - 1]!.at - frames[frames.length - 2]!.at;
+      expect(period).toBeGreaterThan(5);
+      const frameBefore = log
+        .slice(0, timeout)
+        .reverse()
+        .find((entry) => entry.what === 'frame')!;
+      const frameAfter = log.slice(timeout).find((entry) => entry.what === 'frame')!;
+      expect(frameBefore.at).toBeLessThanOrEqual(log[timeout]!.at);
+      expect(frameAfter.at).toBeGreaterThanOrEqual(log[timeout]!.at);
+      expect(frameAfter.at - frameBefore.at).toBeCloseTo(period, 3);
+      // The date and performance.now() moved together.
+      expect(log[timeout]!.date - set.date).toBe(500);
+
+      // A timer that is still waiting when the session ends goes on in real time.
+      await page.evaluate(
+        'window.later = new Promise((r) => setTimeout(() => r(window.unworn.presenting), 1000)), 1',
+      );
+      await page.command('wait', { ms: 600 });
+      const dateInSession = (await page.evaluate('Date.now()')) as number;
+      await page.exitXR();
+      expect(await page.evaluate('window.later')).toBe(false);
+      // The date did not jump back or forward, and it moves again.
+      const dateAfter = (await page.evaluate('Date.now()')) as number;
+      expect(dateAfter).toBeGreaterThanOrEqual(dateInSession + 350);
+      expect(dateAfter).toBeLessThan(dateInSession + 10_000);
+      expect(await page.evaluate('new Promise((r) => setTimeout(() => r("ran"), 30))')).toBe('ran');
+    } finally {
+      await page.close();
+    }
+  });
+
+  it('are left alone when the page is opened with real page time', async () => {
+    const page = await open({
+      url: `${url}timers.html`,
+      device: 'virtual-reality',
+      pageTime: 'real',
+    });
+    try {
+      await page.enterXR();
+      await page.evaluate('window.startTimers()');
+      await sleep(700);
+      // Real time ran them, with no command.
+      expect(await happened(page)).toContain('timeout 500');
+    } finally {
+      await page.close();
+    }
+  });
+});
+
 // `testing/layer.html` draws a flat test card into each eye and says what it was given, and the
 // pictures are the frames as the headset got them.
 describe('the framebuffer of an XRWebGLLayer', () => {

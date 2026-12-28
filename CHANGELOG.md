@@ -7,6 +7,15 @@ versions will follow [Semantic Versioning](https://semver.org/) once there is a 
 
 ### Changed
 
+- With the manual clock, the page's `setTimeout`, `setInterval`, `Date.now()` and `new Date()`
+  follow simulated time for as long as an immersive session runs, as `performance.now()` already
+  did. A timer in the app fires at its simulated instant, between the frames around it, during the
+  command that carries time past it, and an error it throws is reported with that command; they
+  ran on real time before, out of step with the frames. Before a session and after it they are the
+  browser's own, and a timer still waiting when the session ends goes on in real time.
+  `pageTime: 'real'` (`data-page-time="real"`, `unworn open --page-time real`,
+  `HeadsetPage.open({ pageTime: 'real' })`, `attach(page, { pageTime: 'real' })`) leaves the
+  page's clocks alone.
 - `XRWebGLLayer` has a framebuffer of its own in an immersive session on a WebGL 2 context, where
   it drew into the page's canvas (`layer.framebuffer` was `null`). It has the alpha, depth, stencil
   and antialiasing the layer was made with, whatever the canvas has; it starts every frame cleared

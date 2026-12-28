@@ -1,0 +1,66 @@
+<!doctype html>
+<!--
+  A WebXR page that waits with timers and reads the date, for the tests of the page's own time
+  on the simulated headset. Nothing of Unworn is in it. It draws nothing: every frame is cleared
+  to one colour.
+
+  `window.log` is the list of what happened, each entry with what `performance.now()` and
+  `Date.now()` said then. `window.startTimers()` sets the timers the tests look for:
+
+    "timeout 500"        a setTimeout of 500 ms
+    "interval 100"       a setInterval of 100 ms, stopped by a timeout after 450 ms
+    an error             a setTimeout of 300 ms whose handler throws "thrown by a timer"
+    "after the error"    a setTimeout of 301 ms
+    "chain 1" to "3"     a timer with no delay that sets the next one, three deep
+-->
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Timers in a WebXR session</title>
+  </head>
+  <body>
+    <button id="enter">Enter VR</button>
+    <script>
+      const log = (window.log = []);
+      const note = (what) => log.push({ what, at: performance.now(), date: Date.now() });
+      window.note = note;
+      note('loaded');
+
+      const canvas = document.createElement('canvas');
+      const gl = canvas.getContext('webgl2', { xrCompatible: true });
+
+      window.startTimers = () => {
+        note('set');
+        setTimeout(() => note('timeout 500'), 500);
+        const every = setInterval(() => note('interval 100'), 100);
+        setTimeout(() => clearInterval(every), 450);
+        setTimeout(() => {
+          throw new Error('thrown by a timer');
+        }, 300);
+        setTimeout(note, 301, 'after the error');
+        const chain = (n) => {
+          note(`chain ${n}`);
+          if (n < 3) setTimeout(chain, 0, n + 1);
+        };
+        setTimeout(chain, 0, 1);
+      };
+
+      document.getElementById('enter').onclick = async () => {
+        const session = await navigator.xr.requestSession('immersive-vr');
+        window.session = session;
+        const layer = new XRWebGLLayer(session, gl);
+        await session.updateRenderState({ baseLayer: layer });
+        session.addEventListener('end', () => note('end'));
+        const frame = () => {
+          note('frame');
+          gl.bindFramebuffer(gl.FRAMEBUFFER, layer.framebuffer);
+          gl.clearColor(0.1, 0.2, 0.3, 1);
+          gl.clear(gl.COLOR_BUFFER_BIT);
+          session.requestAnimationFrame(frame);
+        };
+        session.requestAnimationFrame(frame);
+        note('session');
+      };
+    </script>
+  </body>
+</html>

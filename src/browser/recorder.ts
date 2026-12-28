@@ -17,6 +17,7 @@
  * browser, go into an animation.
  */
 
+import { realClearTimeout, realSetTimeout } from './real-timers.js';
 import { writeAnimatedWebp, type WebpFrame } from './webp.js';
 import { writeWebm, type WebmFrame } from './webm.js';
 
@@ -177,10 +178,10 @@ export class Recorder {
       await new Promise<void>((resolve) => {
         const done = () => {
           this.encoder.removeEventListener('dequeue', done);
-          clearTimeout(timer);
+          realClearTimeout(timer);
           resolve();
         };
-        const timer = setTimeout(done, 100);
+        const timer = realSetTimeout(done, 100);
         this.encoder.addEventListener('dequeue', done);
       });
     }
