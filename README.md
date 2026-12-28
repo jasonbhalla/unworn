@@ -2,10 +2,12 @@
 
 **A complete AR/VR headset in software, running in a browser tab.** Head and hand tracking, room mapping, display and lenses, each built from scratch and open to explore. Switch a part off and see what breaks.
 
-> **Status: early, and moving.** The foundations are in (the math core and its tests); the first
-> stage you can open in a browser, the display pipeline with reprojection and lens correction, is
-> being built now. This page describes what Unworn is being built to do and says plainly what
-> works today.
+> **Status: early, and moving.** What works today is the display pipeline: a simulated wearer in a
+> simulated room, see-through cameras, an app drawing virtual objects, and a compositor with pose
+> prediction, reprojection and lens correction feeding a panel behind a lens, all on one simulated
+> clock, with every stage switchable and its effect measured. Head tracking still reads the
+> simulator's true head pose, a labelled stand-in, while the real tracker is being built. See
+> [what works today](#what-works-today) and the [roadmap](#roadmap).
 
 ## The idea
 
@@ -18,13 +20,56 @@ Unworn is being built to put the whole stack in the open:
 - **Built for automation.** A command-line tool and a programming interface, so that test scripts and coding agents can move the head and hands, walk through a room, and read back what the app showed.
 - **Nothing to install to try it.** It runs in a browser tab.
 
+## What works today
+
+```bash
+git clone https://github.com/jasonbhalla/unworn.git
+cd unworn
+npm install
+npm run dev      # then open http://localhost:4200
+```
+
+Drag to look around and use W A S D to walk. The page is a bare first version: the wearer's view
+through the lens, the camera video, the app's frame and the image on the panel, with a few numbers.
+Controls for the stages come next; until then the headset is on `window.headset` in the browser
+console, for example `headset.switches.videoReprojection = false`.
+
+What each stage is for, measured. The wearer shakes their head at up to 190 degrees a second. The
+first number is how far a virtual object lands from the real point it is pinned to; the second is
+how far the room shown by the cameras is from where the room really is. Both are angles at the eye
+in arcminutes (60 to a degree; the full moon is about 30 across).
+
+| Configuration                              | Virtual object off its mark | Room off from reality |
+| ------------------------------------------ | --------------------------: | --------------------: |
+| Every stage on                             |                        0.8′ |                  1.1′ |
+| No pose prediction                         |                        0.3′ |                   26′ |
+| No reprojection of the camera video        |                        122′ |                  122′ |
+| App at 30 frames a second                  |                        0.7′ |                  1.3′ |
+| App at 30 frames a second, no reprojection |                         75′ |                  1.4′ |
+
+These numbers isolate the display path: they are measured with perfect head tracking (the stand-in),
+and a real tracker adds its own error. They come from the test suite
+([`src/headset/headset.test.ts`](src/headset/headset.test.ts)), which runs the whole pipeline with no
+browser and no GPU; [docs/display-pipeline.md](docs/display-pipeline.md) explains each stage and how
+the measurement is made.
+
 ## Roadmap
 
-The first steps, in order:
+- [x] **Display pipeline.** Wearer and room simulation, passthrough video, app frames, pose
+      prediction, reprojection, lens distortion and chromatic aberration correction, low
+      persistence, device profiles (mixed-reality headset, virtual-reality headset, see-through
+      glasses), registration and latency measurement.
+- [ ] **Explorer.** Switches for every stage, live measurements, scripted head motion, slow motion,
+      a view of the wearer from outside.
+- [ ] **Sensors.** A simulated inertial unit and tracking cameras with realistic noise and timing.
+- [ ] **Head tracking.** Visual-inertial odometry from the simulated cameras and inertial unit,
+      replacing the stand-in. In progress.
+- [ ] **WebXR device.** Point a WebXR app at Unworn in place of a headset.
+- [ ] **Automation.** A command-line tool and a tool server for scripts and coding agents: move the
+      head and hands, walk through a room, read back what was shown and how well it held.
+- [ ] **Room mapping** and **hand tracking.**
 
-1. One stage, done in depth: a page where switching off reprojection smears the picture as the head turns.
-2. The same stage driven by a script that moves the head and reads back what was shown.
-3. The next stages: lenses, head tracking, hand tracking, room mapping.
+Help is welcome on every line of this list, including the ones in progress.
 
 ## Contributing
 

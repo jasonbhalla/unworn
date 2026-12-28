@@ -1,0 +1,206 @@
+import { describe, expect, it } from 'vitest';
+import { quat, v3 } from '../math/index.js';
+import { NS_PER_MS, NS_PER_S, Scheduler, periodNs } from './clock.js';
+import { Wearer } from './wearer.js';
+import { createLivingRoom } from './room.js';
+import { MeshBuilder, VERTEX_STRIDE } from './world.js';
+import { generateTextures, TEXTURE_NAMES } from './textures.js';
+
+describe('Scheduler', () => {
+  it('runs tasks in order of time, then priority, then insertion', () => {
+    const s = new Scheduler();
+    const log: string[] = [];
+    s.every('b', 10, (t) => log.push(`b${t}`), { priority: 1 });
+    s.every('a', 10, (t) => log.push(`a${t}`), { priority: 0 });
+    s.every('c', 5, (t) => log.push(`c${t}`), { priority: 1 });
+    s.advanceTo(10);
+    expect(log).toEqual(['a0', 'b0', 'c0', 'c5', 'a10', 'b10', 'c10']);
+    expect(s.nowNs).toBe(10);
+  });
+
+  it('keeps exact periods over a long run', () => {
+    const s = new Scheduler();
+    let imu = 0,
+      display = 0;
+    s.every('imu', periodNs(1000), () => imu++);
+    s.every('display', periodNs(90), () => display++);
+    s.advanceTo(10 * NS_PER_S);
+    expect(imu).toBe(10_001);
+    expect(display).toBe(901); // 0, then one every 11 111 111 ns
+  });
+
+  it('lets a task schedule another within the same advance', () => {
+    const s = new Scheduler();
+    const log: number[] = [];
+    s.at('first', 100, (t) => {
+      log.push(t);
+      s.after('second', 50, (u) => log.push(u));
+    });
+    s.advanceTo(1000);
+    expect(log).toEqual([100, 150]);
+  });
+
+  it('cancels, and refuses to run backwards', () => {
+    const s = new Scheduler();
+    let n = 0;
+    const h = s.every('x', 10, () => n++);
+    s.advanceTo(25);
+    h.cancel();
+    s.advanceTo(100);
+    expect(n).toBe(3);
+    expect(() => s.advanceTo(50)).toThrow();
+  });
+});
+
+describe('Wearer', () => {
+  it('is still when it has no involuntary motion and no commands', () => {
+    const w = new Wearer({ restlessness: 0 });
+    w.advanceTo(500 * NS_PER_MS);
+    expect(v3.length(w.kinematics.velocity)).toBeLessThan(1e-9);
+    expect(v3.length(w.kinematics.angularVelocity)).toBeLessThan(1e-9);
+    expect(w.kinematics.worldFromHead.p[1]).toBeCloseTo(1.62, 9);
+  });
+
+  it('reports rates that integrate back to its own motion', () => {
+    // The simulated IMU measures these rates, so they must be consistent with the poses.
+    const w = new Wearer({ seed: 3 });
+    w.enqueue(
+      { type: 'lookBy', yaw: 1.2, pitch: -0.3, seconds: 0.8 },
+      { type: 'shake', axis: 'yaw', amplitude: 0.5, hz: 2, cycles: 3 },
+      { type: 'walkTo', x: 0.8, z: -0.4 },
+    );
+    const dt = 1e-3;
+    const q = quat.clone(w.kinematics.worldFromHead.q);
+    const p = v3.clone(w.kinematics.worldFromHead.p);
+    const vel = v3.clone(w.kinematics.velocity);
+    let maxRate = 0;
+    for (let i = 1; i <= 4000; i++) {
+      const k = w.kinematics;
+      // Midpoint rule over one step, from the rates at both ends.
+      const w0 = v3.clone(k.angularVelocity),
+        a0 = v3.clone(k.acceleration);
+      w.advanceTo(i * NS_PER_MS);
+      const k1 = w.kinematics;
+      const wm = v3.scale(v3.add(w0, k1.angularVelocity), 0.5);
+      const am = v3.scale(v3.add(a0, k1.acceleration), 0.5);
+      quat.normalize(quat.mul(q, quat.fromRotVec(v3.scale(wm, dt))), q);
+      v3.addScaled(p, vel, dt, p);
+      v3.addScaled(p, am, 0.5 * dt * dt, p);
+      v3.addScaled(vel, am, dt, vel);
+      maxRate = Math.max(maxRate, v3.length(k1.angularVelocity));
+    }
+    expect(maxRate).toBeGreaterThan(2); // the test really did move the head
+    expect(quat.angleBetween(q, w.kinematics.worldFromHead.q)).toBeLessThan(2e-4);
+    expect(v3.distance(p, w.kinematics.worldFromHead.p)).toBeLessThan(2e-3);
+  });
+
+  it('walks to a point and keeps looking at what it fixates', () => {
+    const w = new Wearer({ restlessness: 0, position: [0, 1.5] });
+    const target: [number, number, number] = [0, 0.9, -0.6];
+    w.enqueue(
+      { type: 'fixate', point: target, seconds: Infinity },
+      { type: 'walkTo', x: 1.2, z: 0.2 },
+    );
+    w.advanceTo(6 * NS_PER_S);
+    const s = w.stance;
+    expect(Math.hypot(s.x - 1.2, s.z - 0.2)).toBeLessThan(0.06);
+    const head = w.kinematics.worldFromHead;
+    const forward = quat.rotate(head.q, [0, 0, -1]);
+    const toTarget = v3.normalize(v3.sub(target, head.p));
+    expect(v3.dot(forward, toTarget)).toBeGreaterThan(0.9995);
+  });
+
+  it('cannot walk through furniture or walls', () => {
+    const room = createLivingRoom();
+    const w = new Wearer({ position: [0, 1.5], bounds: room.bounds, obstacles: room.obstacles });
+    w.setWalk(1, 0); // straight at the table, then the far wall
+    for (let i = 1; i <= 8000; i++) {
+      w.advanceTo(i * NS_PER_MS);
+      const s = w.stance;
+      for (const o of room.obstacles) {
+        const inside = s.x > o.minX && s.x < o.maxX && s.z > o.minZ && s.z < o.maxZ;
+        expect(inside).toBe(false);
+      }
+      expect(s.z).toBeGreaterThan(room.bounds.minZ);
+    }
+  });
+
+  it('interpolates past poses and is reproducible', () => {
+    const run = () => {
+      const w = new Wearer({ seed: 9 });
+      w.enqueue({ type: 'lookBy', yaw: 0.7, pitch: 0.2, seconds: 0.5 });
+      w.advanceTo(300 * NS_PER_MS);
+      return w;
+    };
+    const a = run(),
+      b = run();
+    expect(Array.from(a.kinematics.worldFromHead.q)).toEqual(
+      Array.from(b.kinematics.worldFromHead.q),
+    );
+    const exact = a.poseAt(a.tNs);
+    expect(v3.distance(exact.p, a.kinematics.worldFromHead.p)).toBe(0);
+    // Half-way between two steps lies between their poses.
+    const before = a.poseAt(a.tNs - NS_PER_MS),
+      mid = a.poseAt(a.tNs - NS_PER_MS / 2);
+    expect(quat.angleBetween(before.q, mid.q)).toBeLessThanOrEqual(
+      quat.angleBetween(before.q, exact.q),
+    );
+    expect(quat.angleBetween(before.q, mid.q)).toBeGreaterThan(0);
+  });
+});
+
+describe('world', () => {
+  it('faces quads along right × up and boxes outwards', () => {
+    const m = new MeshBuilder();
+    m.quad([0, 0, 0], [1, 0, 0], [0, 1, 0], { texture: 'plaster' });
+    m.box([5, 5, 5], [2, 2, 2], { texture: 'oak' });
+    const mesh = m.build();
+    expect(Array.from(mesh.vertices.subarray(3, 6))).toEqual([0, 0, 1]);
+    expect(mesh.indices.length).toBe(7 * 6);
+    for (let v = 4; v < 28; v++) {
+      const o = v * VERTEX_STRIDE;
+      const pos = [mesh.vertices[o] - 5, mesh.vertices[o + 1] - 5, mesh.vertices[o + 2] - 5];
+      const n = [mesh.vertices[o + 3], mesh.vertices[o + 4], mesh.vertices[o + 5]];
+      expect(pos[0] * n[0] + pos[1] * n[1] + pos[2] * n[2]).toBeCloseTo(1, 6);
+    }
+  });
+
+  it('builds the living room with valid geometry', () => {
+    const room = createLivingRoom();
+    const { vertices, indices } = room.mesh;
+    expect(vertices.length % VERTEX_STRIDE).toBe(0);
+    expect(vertices.every(Number.isFinite)).toBe(true);
+    const count = vertices.length / VERTEX_STRIDE;
+    expect(indices.every((i) => i < count)).toBe(true);
+    for (let v = 0; v < count; v++) {
+      const o = v * VERTEX_STRIDE;
+      expect(Math.hypot(vertices[o + 3], vertices[o + 4], vertices[o + 5])).toBeCloseTo(1, 5);
+      expect(vertices[o + 8]).toBeLessThan(TEXTURE_NAMES.length);
+    }
+    // The starting point is free floor.
+    const [x, z] = room.start.position;
+    for (const o of room.obstacles)
+      expect(x > o.minX && x < o.maxX && z > o.minZ && z < o.maxZ).toBe(false);
+  });
+
+  it('paints the same textures from the same seed', () => {
+    const a = generateTextures(4),
+      b = generateTextures(4),
+      c = generateTextures(5);
+    expect(a.layers.length).toBe(TEXTURE_NAMES.length);
+    const rug = TEXTURE_NAMES.indexOf('rug');
+    expect(a.layers[rug]).toEqual(b.layers[rug]);
+    expect(a.layers[rug]).not.toEqual(c.layers[rug]);
+    // Every layer has contrast for the cameras to track.
+    a.layers.forEach((layer, n) => {
+      let lo = 255,
+        hi = 0;
+      for (let i = 0; i < layer.length; i += 4 * 37) {
+        const luma = 0.3 * layer[i] + 0.6 * layer[i + 1] + 0.1 * layer[i + 2];
+        lo = Math.min(lo, luma);
+        hi = Math.max(hi, luma);
+      }
+      expect(hi - lo, TEXTURE_NAMES[n]).toBeGreaterThan(8);
+    });
+  });
+});

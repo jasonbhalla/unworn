@@ -1,0 +1,367 @@
+/**
+ * Draws what a `Headset` is doing: the wearer's view through the lens, and the
+ * images at each stage on the way there.
+ *
+ * The headset itself only keeps track of which frames exist, what pose each
+ * was made for and when it is shown. Nothing is drawn until something is
+ * looked at: asking for the wearer's view draws the one panel image being
+ * shown, and the app frame and video frame it was made from. Simulated time
+ * can therefore run much faster than real time when nothing is watching.
+ */
+
+import { m3, m4, pose } from '../math/index.js';
+import type { FovTangents } from '../display/profile.js';
+import {
+  relativeRotation,
+  type AppFrame,
+  type EyeGeometry,
+  type EyeName,
+  type Headset,
+  type PanelFrame,
+  type VideoFrame,
+} from '../headset/headset.js';
+import { ComposePass, EyePass, MAX_EYE_SAMPLES, PresentPass } from './compositor.js';
+import { FullscreenPass, RenderTarget, type GL } from './gl.js';
+import { Holograms } from './holograms.js';
+import { WorldRenderer } from './world-renderer.js';
+
+export interface Viewport {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+interface EyeResources {
+  geometry: EyeGeometry;
+  eyeBuffers: RenderTarget[];
+  video: RenderTarget[];
+  panels: RenderTarget[];
+  direct: RenderTarget | null;
+}
+
+const NEAR = 0.05;
+const FAR = 60;
+/** Buffers per kind of image: enough for every frame that can be in use at once. */
+const APP_SLOTS = 4;
+const VIDEO_SLOTS = 4;
+const PANEL_SLOTS = 2;
+
+function projectionFor(fov: FovTangents) {
+  return m4.perspectiveFromTangents(fov.left, fov.right, fov.up, fov.down, NEAR, FAR);
+}
+
+/** Which buffer holds each frame's image. Frames that are no longer in use give their buffer up. */
+class Slots<Frame extends object> {
+  private map = new WeakMap<Frame, number>();
+
+  constructor(private readonly count: number) {}
+
+  get(frame: Frame): number | undefined {
+    return this.map.get(frame);
+  }
+
+  /** Give `frame` a buffer that none of the frames still `inUse` occupies. */
+  assign(frame: Frame, inUse: (Frame | null | undefined)[]): number {
+    const taken = new Set<number>();
+    for (const f of inUse) {
+      const slot = f ? this.map.get(f) : undefined;
+      if (slot !== undefined) taken.add(slot);
+    }
+    for (let slot = 0; slot < this.count; slot++) {
+      if (!taken.has(slot)) {
+        this.map.set(frame, slot);
+        return slot;
+      }
+    }
+    throw new Error('No free image buffer');
+  }
+
+  clear(): void {
+    this.map = new WeakMap();
+  }
+}
+
+export class HeadsetView {
+  private readonly worldRenderer: WorldRenderer;
+  private readonly holograms: Holograms;
+  private readonly composePass: ComposePass;
+  private readonly eyePass: EyePass;
+  private readonly presentPass: PresentPass;
+  private readonly eyes: EyeResources[];
+  private readonly appSlots = new Slots<AppFrame>(APP_SLOTS);
+  private readonly videoSlots = new Slots<VideoFrame>(VIDEO_SLOTS);
+  private readonly panelSlots = new Slots<PanelFrame>(PANEL_SLOTS);
+  private bothEyes = false;
+
+  constructor(
+    private readonly gl: GL,
+    readonly headset: Headset,
+  ) {
+    const { profile, world } = headset;
+    const pass = new FullscreenPass(gl);
+    this.worldRenderer = new WorldRenderer(gl, world);
+    this.composePass = new ComposePass(gl, pass);
+    this.eyePass = new EyePass(gl, pass);
+    this.presentPass = new PresentPass(gl, pass);
+    const a = world.anchors;
+    this.holograms = new Holograms(gl, {
+      tableTop: a.tableTop,
+      wallPanel: a.wallPanel,
+      wallNormal: [0, 0, 1],
+      floor: a.floor,
+    });
+
+    const target = (width: number, height: number, depth: boolean) =>
+      new RenderTarget(gl, width, height, 'srgb8', depth);
+    this.eyes = headset.eyes.map((geometry) => ({
+      geometry,
+      eyeBuffers: Array.from({ length: APP_SLOTS }, () =>
+        target(profile.eyeBuffer.width, profile.eyeBuffer.height, true),
+      ),
+      video:
+        profile.seeThrough === 'passthrough'
+          ? Array.from({ length: VIDEO_SLOTS }, () =>
+              target(profile.passthrough.width, profile.passthrough.height, true),
+            )
+          : [],
+      panels: Array.from({ length: PANEL_SLOTS }, () =>
+        target(profile.display.width, profile.display.height, false),
+      ),
+      direct: null,
+    }));
+  }
+
+  /** Draw both eyes (true) or only the left (false, half the work). */
+  get stereo(): boolean {
+    return this.bothEyes;
+  }
+
+  set stereo(value: boolean) {
+    if (value === this.bothEyes) return;
+    this.bothEyes = value;
+    // Images drawn so far exist for one eye only: draw them again when next looked at.
+    this.appSlots.clear();
+    this.videoSlots.clear();
+    this.panelSlots.clear();
+  }
+
+  private activeEyes(): EyeResources[] {
+    return this.bothEyes ? this.eyes : [this.eyes[0]];
+  }
+
+  private eye(name: EyeName): EyeResources {
+    return this.eyes[name === 'left' ? 0 : 1];
+  }
+
+  // ------------------------------------------------------- drawing frames on demand
+
+  private appSlot(frame: AppFrame): number {
+    const existing = this.appSlots.get(frame);
+    if (existing !== undefined) return existing;
+    const h = this.headset;
+    const slot = this.appSlots.assign(frame, [h.latestApp, h.frontPanel?.app, h.backPanel?.app]);
+    const gl = this.gl;
+    // The app draws with the tracker's idea of where the head is in the world.
+    const worldFromHead = pose.compose(h.tracker.worldFromLocal, frame.renderPose);
+    for (const eye of this.activeEyes()) {
+      eye.eyeBuffers[slot].bind();
+      gl.depthMask(true);
+      gl.clearColor(0, 0, 0, 0);
+      gl.clearDepth(1);
+      gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+      const worldFromEye = pose.compose(worldFromHead, eye.geometry.headFromEye);
+      const view = pose.toInverseMat4(worldFromEye);
+      const projection = projectionFor(eye.geometry.renderFov);
+      if (h.profile.seeThrough === 'none') {
+        // Virtual reality: the app draws a whole virtual room (here, a copy of the real one).
+        this.worldRenderer.render(view, projection);
+      }
+      this.holograms.render(view, projection, worldFromEye.p, frame.contentTime);
+    }
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    return slot;
+  }
+
+  private videoSlot(frame: VideoFrame): number {
+    const existing = this.videoSlots.get(frame);
+    if (existing !== undefined) return existing;
+    const h = this.headset;
+    const slot = this.videoSlots.assign(frame, [
+      h.frontPanel?.video,
+      h.backPanel?.video,
+      h.newestVideo(h.nowNs),
+    ]);
+    const gl = this.gl;
+    for (const eye of this.activeEyes()) {
+      eye.video[slot].bind();
+      gl.depthMask(true);
+      gl.clearColor(0, 0, 0, 1);
+      gl.clearDepth(1);
+      gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+      // The cameras are modelled at the eyes. (Real devices mount them a few
+      // centimetres away and correct for it; that correction is a later stage.)
+      const worldFromEye = pose.compose(frame.truePose, eye.geometry.headFromEye);
+      this.worldRenderer.render(
+        pose.toInverseMat4(worldFromEye),
+        projectionFor(eye.geometry.renderFov),
+      );
+    }
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    return slot;
+  }
+
+  private panelSlot(panel: PanelFrame): number {
+    const existing = this.panelSlots.get(panel);
+    if (existing !== undefined) return existing;
+    const h = this.headset;
+    const appSlot = panel.app ? this.appSlot(panel.app) : -1;
+    const videoSlot = panel.video ? this.videoSlot(panel.video) : -1;
+    const slot = this.panelSlots.assign(panel, [h.frontPanel, h.backPanel]);
+    for (const eye of this.activeEyes()) {
+      eye.panels[slot].bind();
+      this.composePass.draw({
+        lens: h.profile.display.lens,
+        extent: eye.geometry.panelExtent,
+        correctDistortion: panel.lensCorrection,
+        correctChroma: panel.chromaCorrection,
+        app: panel.app
+          ? {
+              texture: eye.eyeBuffers[appSlot].color,
+              fov: eye.geometry.renderFov,
+              rotation: panel.appRotation,
+            }
+          : null,
+        video: panel.video
+          ? {
+              texture: eye.video[videoSlot].color,
+              fov: eye.geometry.renderFov,
+              rotation: panel.videoRotation,
+            }
+          : null,
+      });
+    }
+    this.gl.bindFramebuffer(this.gl.FRAMEBUFFER, null);
+    return slot;
+  }
+
+  // ----------------------------------------------------------------------- views
+
+  /** The field of view to draw the wearer's view with, widened to fill a viewport's shape. */
+  private viewFov(eye: EyeResources, aspect: number): FovTangents {
+    const optical = this.headset.profile.seeThrough === 'optical';
+    // See-through glasses: show a natural field of view, much wider than the display.
+    const base: FovTangents = optical
+      ? { left: 1.0, right: 1.0, up: 0.75, down: 0.75 }
+      : eye.geometry.lensFov;
+    const k = optical ? 1 : 1.04;
+    let w = (base.left + base.right) * k,
+      h = (base.up + base.down) * k;
+    const cx = (base.right - base.left) / 2,
+      cy = (base.up - base.down) / 2;
+    if (w / h < aspect) w = h * aspect;
+    else h = w / aspect;
+    return { left: w / 2 - cx, right: w / 2 + cx, up: h / 2 + cy, down: h / 2 - cy };
+  }
+
+  /**
+   * Draw what the wearer sees right now through one eye into a viewport of the
+   * default framebuffer: the lit panel through the lens (and, for see-through
+   * optics, the world behind it), as seen by an eye that stays fixed on the
+   * world while the head moves.
+   */
+  drawEyeView(eyeName: EyeName, viewport: Viewport): void {
+    const gl = this.gl;
+    const h = this.headset;
+    const eye = this.eye(eyeName);
+    const profile = h.profile;
+    const panel = h.frontPanel;
+    const slot = panel ? this.panelSlot(panel) : 0;
+    const now = h.nowNs;
+    const fov = this.viewFov(eye, viewport.width / viewport.height);
+    const trueNow = h.wearer.kinematics.worldFromHead;
+
+    // The moments at which the panel gave off the light being seen.
+    const rotations = new Float32Array(9 * MAX_EYE_SAMPLES);
+    const weights = new Float32Array(MAX_EYE_SAMPLES);
+    let count = 0;
+    if (panel) {
+      const start = Math.min(panel.litStartNs, now);
+      const end = Math.max(start, Math.min(panel.litEndNs, now));
+      count = panel.litEndNs - panel.litStartNs > 3_000_000 ? MAX_EYE_SAMPLES : 2;
+      const R = m3.mat3();
+      const p = pose.identity();
+      for (let i = 0; i < count; i++) {
+        const t = start + ((end - start) * (i + 0.5)) / count;
+        h.wearer.poseAt(t, p);
+        relativeRotation(p.q, trueNow.q, R);
+        rotations.set(R, 9 * i);
+        weights[i] = 1 / count;
+      }
+    }
+
+    let worldLayer: { texture: WebGLTexture; fov: FovTangents; transmittance: number } | null =
+      null;
+    if (profile.seeThrough === 'optical') {
+      const width = Math.max(2, Math.round(viewport.width)),
+        height = Math.max(2, Math.round(viewport.height));
+      if (!eye.direct || eye.direct.width !== width || eye.direct.height !== height) {
+        eye.direct?.dispose();
+        eye.direct = new RenderTarget(gl, width, height, 'srgb8', true);
+      }
+      eye.direct.bind();
+      gl.depthMask(true);
+      gl.clearColor(0, 0, 0, 1);
+      gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+      const worldFromEye = pose.compose(trueNow, eye.geometry.headFromEye);
+      this.worldRenderer.render(pose.toInverseMat4(worldFromEye), projectionFor(fov));
+      worldLayer = { texture: eye.direct.color, fov, transmittance: profile.display.transmittance };
+    }
+
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    gl.viewport(viewport.x, viewport.y, viewport.width, viewport.height);
+    this.eyePass.draw({
+      lens: profile.display.lens,
+      extent: eye.geometry.panelExtent,
+      panel: eye.panels[slot].color,
+      viewFov: fov,
+      rotations,
+      weights,
+      sampleCount: count,
+      world: worldLayer,
+      encode: true,
+    });
+  }
+
+  /** Draw the raw image on one eye's panel: what the lens will then bend. */
+  drawPanel(eyeName: EyeName, viewport: Viewport): void {
+    const panel = this.headset.frontPanel;
+    if (!panel) return;
+    this.present(this.eye(eyeName).panels[this.panelSlot(panel)].color, viewport, 'color');
+  }
+
+  /** Draw the app's latest frame for one eye, before the compositor touches it. */
+  drawEyeBuffer(eyeName: EyeName, viewport: Viewport): void {
+    const app = this.headset.latestApp;
+    if (!app) return;
+    this.present(this.eye(eyeName).eyeBuffers[this.appSlot(app)].color, viewport, 'alpha');
+  }
+
+  /** Draw the newest passthrough video frame for one eye. */
+  drawVideo(eyeName: EyeName, viewport: Viewport): void {
+    const video = this.headset.newestVideo(this.headset.nowNs);
+    if (!video) return;
+    this.present(this.eye(eyeName).video[this.videoSlot(video)].color, viewport, 'color');
+  }
+
+  private present(
+    texture: WebGLTexture,
+    viewport: Viewport,
+    mode: 'color' | 'alpha' | 'grey',
+  ): void {
+    const gl = this.gl;
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    gl.viewport(viewport.x, viewport.y, viewport.width, viewport.height);
+    this.presentPass.draw(texture, mode, true);
+  }
+}

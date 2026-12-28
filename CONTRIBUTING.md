@@ -30,21 +30,23 @@ Requires Node 20.19 or newer.
 git clone https://github.com/jasonbhalla/unworn.git
 cd unworn
 npm install
+npm run dev      # the explorer, at http://localhost:4200
 npm test         # unit tests
 npm run check    # types, formatting and tests
 ```
 
-The explorer (the page you open in a browser) is being built now; this section will gain
-`npm run dev` when it lands.
+The tests need no browser and no GPU: the simulation, the headset's timing and its measurements
+are plain TypeScript, and only drawing uses WebGL.
 
 ## How the code is organised
 
 ```
 src/math/       vectors, rotations, poses, dense linear algebra, seeded random numbers
 src/sim/        the simulated world, wearer and hardware (the truth)
-src/display/    lenses, reprojection, compositor timing
+src/display/    lens model and device profiles
+src/headset/    the runtime: app loop, compositor timing, tracker interface, measurements
 src/tracking/   image processing and visual-inertial odometry
-src/gl/         the WebGL2 renderer
+src/gl/         WebGL2 drawing: the room, the compositor's passes, the wearer's view
 site/           the explorer: the page you open
 docs/           how each stage works, and the conventions everything shares
 ```

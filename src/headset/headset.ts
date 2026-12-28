@@ -1,0 +1,539 @@
+/**
+ * The headset: simulated hardware and the runtime that drives it, on one clock.
+ *
+ * What happens in every display refresh, as on a real device:
+ *
+ *   1. At a refresh, the app is woken with a prediction of where the head will
+ *      be when its frame is shown, and renders the virtual content for that
+ *      pose. Rendering takes time (`appRenderMs`), so the frame is ready later.
+ *   2. Meanwhile the see-through cameras film the room; each video frame is
+ *      ready a few milliseconds after it was exposed.
+ *   3. Shortly before the next refresh the compositor takes the newest finished
+ *      app frame and video frame, asks the tracker again for the head pose at
+ *      the moment the panel will light up, turns each layer from the pose it
+ *      was made for to that pose (reprojection), bends the result to cancel the
+ *      lens (lens correction), and hands it to the panel.
+ *   4. The panel lights up, briefly (low persistence) or for the whole refresh.
+ *
+ * The wearer's head keeps moving through all of it. The simulator knows where
+ * the head truly is at every instant, so it can show what the eye would see and
+ * measure how far the virtual content lands from where it belongs. Every stage
+ * has a switch; turning one off shows what it was for.
+ *
+ * Timing and measurement never touch the GPU. Images are drawn only when
+ * something looks at them: asking for the wearer's view draws the one panel
+ * image being shown and the app and video frames it was made from. Simulated
+ * time can therefore run far faster than real time when nothing is watching,
+ * which is how tests and agents use it.
+ */
+
+import { m3, pose, quat, v3 } from '../math/index.js';
+import type { Pose, Vec3 } from '../math/index.js';
+import {
+  lensFov,
+  panelExtent,
+  renderFov,
+  type DeviceProfile,
+  type FovTangents,
+  type PanelExtent,
+} from '../display/profile.js';
+import { GREEN, lensDistort } from '../display/lens.js';
+import { NS_PER_MS, NS_PER_S, Scheduler, periodNs } from '../sim/clock.js';
+import { Wearer, type WearerConfig } from '../sim/wearer.js';
+import type { World } from '../sim/world.js';
+import { GroundTruthTracker, type HeadTracker } from './tracker.js';
+
+export type EyeName = 'left' | 'right';
+
+/** The stages of the display path that can be switched off. */
+export interface StageSwitches {
+  /** Predict the head pose forward to the moment of display, instead of using the latest pose. */
+  prediction: boolean;
+  /** Reproject the app's frame to the newest head pose just before display (timewarp). */
+  reprojection: boolean;
+  /** Reproject the passthrough video the same way. */
+  videoReprojection: boolean;
+  /** Pre-distort the image to cancel the lens's pincushion distortion. */
+  lensCorrection: boolean;
+  /** Shift the colour channels to cancel the lens's chromatic aberration. */
+  chromaCorrection: boolean;
+  /** Light the panel in a short flash each refresh instead of for the whole refresh. */
+  lowPersistence: boolean;
+}
+
+export const defaultSwitches: StageSwitches = {
+  prediction: true,
+  reprojection: true,
+  videoReprojection: true,
+  lensCorrection: true,
+  chromaCorrection: true,
+  lowPersistence: true,
+};
+
+export interface HeadsetOptions {
+  profile: DeviceProfile;
+  world: World;
+  seed?: number;
+  /** Settings for the simulated wearer, such as how restless they are. */
+  wearer?: Partial<WearerConfig>;
+  /**
+   * The point, in world coordinates, whose registration is measured: where a
+   * piece of virtual content is pinned. Defaults to 20 cm above the world's
+   * `tableTop` anchor.
+   */
+  probe?: Vec3;
+}
+
+/** The fixed geometry of one eye's display. */
+export interface EyeGeometry {
+  name: EyeName;
+  headFromEye: Pose;
+  /** What the lens shows of the panel, as tangents of the half-angles. */
+  lensFov: FovTangents;
+  /** What the app and the passthrough cameras draw: the lens field plus a margin. */
+  renderFov: FovTangents;
+  /** The panel's edges in lens coordinates. */
+  panelExtent: PanelExtent;
+}
+
+export interface RegistrationStats {
+  /**
+   * Angle between where a virtual point is shown and where the real thing it
+   * is pinned to is seen, arcminutes: latest, mean and peak.
+   */
+  arcmin: number;
+  meanArcmin: number;
+  peakArcmin: number;
+  /** The same error as a distance at the object, millimetres (mean). */
+  meanMm: number;
+  /**
+   * For video passthrough: angle between where the room is shown and where it
+   * really is at that moment, arcminutes (mean). Zero for see-through optics.
+   */
+  worldLagArcmin: number;
+}
+
+export interface TimingStats {
+  displayHz: number;
+  /** App frames finished per second. */
+  appFps: number;
+  /** Fraction of refreshes that showed an app frame already shown before. */
+  repeatedFraction: number;
+  /** From the app sampling the head pose to its frame's light reaching the eye, ms (mean). */
+  appFrameAgeMs: number;
+  /** From the compositor sampling the head pose to the light reaching the eye, ms. */
+  finalPoseAgeMs: number;
+  /** From the camera exposure to the video's light reaching the eye, ms (mean); 0 without passthrough. */
+  videoAgeMs: number;
+}
+
+/** One frame of the app: the pose it was drawn for, and when. */
+export interface AppFrame {
+  id: number;
+  beginNs: number;
+  readyNs: number;
+  renderPose: Pose;
+  /** The time the app animated its content for, seconds. */
+  contentTime: number;
+}
+
+/** One frame from the passthrough cameras. */
+export interface VideoFrame {
+  captureNs: number;
+  readyNs: number;
+  /** Where the tracker believed the head was at exposure. */
+  trackedPose: Pose;
+  /** Where the head really was at exposure (used to draw the frame and to measure). */
+  truePose: Pose;
+}
+
+/** One image for the panel: the layers the compositor chose and how it turned them. */
+export interface PanelFrame {
+  composeNs: number;
+  litStartNs: number;
+  litEndNs: number;
+  displayPose: Pose;
+  app: AppFrame | null;
+  video: VideoFrame | null;
+  /** Row-major rotations taking a direction in the display frame to each layer's frame. */
+  appRotation: Float64Array;
+  videoRotation: Float64Array;
+  reprojection: boolean;
+  videoReprojection: boolean;
+  lensCorrection: boolean;
+  chromaCorrection: boolean;
+  measured: boolean;
+}
+
+const HISTORY = 128;
+
+/** Row-major 3×3 taking a direction in frame b to frame a, given world-from-a and world-from-b rotations. */
+export function relativeRotation(
+  worldFromA: ArrayLike<number>,
+  worldFromB: ArrayLike<number>,
+  out: Float64Array,
+) {
+  return m3.fromQuat(quat.mul(quat.conj(worldFromA), worldFromB), out);
+}
+
+export class Headset {
+  readonly scheduler = new Scheduler();
+  readonly wearer: Wearer;
+  readonly world: World;
+  readonly profile: DeviceProfile;
+  readonly eyes: readonly EyeGeometry[];
+  readonly switches: StageSwitches = { ...defaultSwitches };
+  /** The point whose registration is measured, in world coordinates. */
+  readonly probe: Vec3;
+
+  /** What answers "where is the head?" for the app and the compositor. */
+  tracker: HeadTracker;
+  /** Simulated time the app takes to render one frame, ms. */
+  appRenderMs = 5;
+
+  private readonly refreshNs: number;
+  private appBusy = false;
+  private appFrameCounter = 0;
+  private newestApp: AppFrame | null = null;
+  private videoFrames: VideoFrame[] = [];
+  private front: PanelFrame | null = null;
+  private back: PanelFrame | null = null;
+  private lastShownAppId = -1;
+
+  // Rolling statistics.
+  private readonly regSamples = new Float64Array(HISTORY);
+  private readonly regMm = new Float64Array(HISTORY);
+  private readonly lagSamples = new Float64Array(HISTORY);
+  private readonly ageSamples = new Float64Array(HISTORY);
+  private readonly videoAgeSamples = new Float64Array(HISTORY);
+  private readonly repeatSamples = new Float64Array(HISTORY);
+  private statCount = 0;
+  private finalPoseAgeMs = 0;
+  private appFinishTimes: number[] = [];
+
+  constructor(options: HeadsetOptions) {
+    this.world = options.world;
+    this.profile = options.profile;
+    const profile = this.profile;
+
+    this.wearer = new Wearer({
+      position: options.world.start.position,
+      yaw: options.world.start.yaw,
+      bounds: options.world.bounds,
+      obstacles: options.world.obstacles,
+      seed: options.seed ?? 1,
+      ...options.wearer,
+    });
+    this.tracker = new GroundTruthTracker(this.wearer);
+    const table = options.world.anchors.tableTop ?? [0, 1, 0];
+    this.probe = options.probe ?? v3.vec3(table[0], table[1] + 0.2, table[2]);
+
+    this.eyes = (['left', 'right'] as EyeName[]).map((name) => ({
+      name,
+      headFromEye: pose.pose([(name === 'left' ? -1 : 1) * (profile.ipd / 2), 0, 0]),
+      lensFov: lensFov(profile, name),
+      renderFov: renderFov(profile, name),
+      panelExtent: panelExtent(profile, name),
+    }));
+
+    this.refreshNs = periodNs(profile.display.refreshHz);
+
+    // Order of events that fall on the same instant: the world moves first,
+    // then sensors, then the compositor, then the display, then the app.
+    const s = this.scheduler;
+    s.every('wearer', NS_PER_MS, (t) => this.wearer.advanceTo(t), { priority: 0 });
+    if (profile.seeThrough === 'passthrough') {
+      s.every('video', periodNs(profile.passthrough.rateHz), (t) => this.captureVideo(t), {
+        priority: 10,
+      });
+    }
+    const lead = Math.round(profile.compositor.leadMs * NS_PER_MS);
+    s.every('compose', this.refreshNs, (t) => this.compose(t), {
+      startNs: this.refreshNs - lead,
+      priority: 30,
+    });
+    s.every('refresh', this.refreshNs, (t) => this.refresh(t), { priority: 40 });
+  }
+
+  // --------------------------------------------------------------------- timing
+
+  /** How long the panel is lit in each refresh, ns. */
+  private litDurationNs(): number {
+    return this.switches.lowPersistence
+      ? Math.round(this.profile.display.persistenceMs * NS_PER_MS)
+      : this.refreshNs;
+  }
+
+  /** The middle of the lit interval of the refresh that starts at `refreshNs`. */
+  private photonTimeNs(refreshStartNs: number): number {
+    return (
+      refreshStartNs +
+      Math.round(this.profile.display.scanoutLatencyMs * NS_PER_MS) +
+      Math.round(this.litDurationNs() / 2)
+    );
+  }
+
+  /** The tracker's answer for the pose to use for light emitted at `photonNs`. */
+  private poseForDisplay(nowNs: number, photonNs: number): Pose {
+    return this.switches.prediction
+      ? this.tracker.poseAt(photonNs, true)
+      : this.tracker.poseAt(nowNs, false);
+  }
+
+  // ------------------------------------------------------------------ app frames
+
+  private beginAppFrame(nowNs: number): void {
+    const renderNs = Math.round(this.appRenderMs * NS_PER_MS);
+    const lead = Math.round(this.profile.compositor.leadMs * NS_PER_MS);
+    // The first refresh whose compositor deadline this frame can make.
+    const refreshes = Math.max(1, Math.ceil((renderNs + lead) / this.refreshNs));
+    const photonNs = this.photonTimeNs(nowNs + refreshes * this.refreshNs);
+    const renderPose = this.poseForDisplay(nowNs, photonNs);
+
+    const frame: AppFrame = {
+      id: this.appFrameCounter++,
+      beginNs: nowNs,
+      readyNs: nowNs + renderNs,
+      renderPose,
+      contentTime: photonNs / NS_PER_S,
+    };
+    this.appBusy = true;
+    this.scheduler.at(
+      'app frame ready',
+      frame.readyNs,
+      (t) => {
+        this.newestApp = frame;
+        this.appBusy = false;
+        this.appFinishTimes.push(t);
+      },
+      20,
+    );
+  }
+
+  // ---------------------------------------------------------------- passthrough
+
+  private captureVideo(nowNs: number): void {
+    const latency = Math.round(this.profile.passthrough.latencyMs * NS_PER_MS);
+    // Keep only frames that can still be chosen or are being shown.
+    const keepFrom = nowNs - latency - 4 * this.refreshNs;
+    this.videoFrames = this.videoFrames.filter(
+      (f) => f.captureNs >= keepFrom || f === this.front?.video || f === this.back?.video,
+    );
+    this.videoFrames.push({
+      captureNs: nowNs,
+      readyNs: nowNs + latency,
+      trackedPose: this.tracker.poseAt(nowNs, false),
+      truePose: pose.clone(this.wearer.kinematics.worldFromHead),
+    });
+  }
+
+  /** The newest passthrough frame that has come out of the camera pipeline by `nowNs`. */
+  newestVideo(nowNs: number): VideoFrame | null {
+    let best: VideoFrame | null = null;
+    for (const f of this.videoFrames) {
+      if (f.readyNs <= nowNs && (!best || f.captureNs > best.captureNs)) best = f;
+    }
+    return best;
+  }
+
+  // ------------------------------------------------------------------ compositor
+
+  private compose(nowNs: number): void {
+    const profile = this.profile;
+    const lead = Math.round(profile.compositor.leadMs * NS_PER_MS);
+    const refreshStart = nowNs + lead;
+    const photonNs = this.photonTimeNs(refreshStart);
+    const displayPose = this.poseForDisplay(nowNs, photonNs);
+    const app = this.newestApp;
+    const video = profile.seeThrough === 'passthrough' ? this.newestVideo(nowNs) : null;
+    const sw = this.switches;
+
+    const appRotation = m3.identity();
+    const videoRotation = m3.identity();
+    if (app && sw.reprojection) relativeRotation(app.renderPose.q, displayPose.q, appRotation);
+    if (video && sw.videoReprojection) {
+      relativeRotation(video.trackedPose.q, displayPose.q, videoRotation);
+    }
+
+    const litStart = refreshStart + Math.round(profile.display.scanoutLatencyMs * NS_PER_MS);
+    this.back = {
+      composeNs: nowNs,
+      litStartNs: litStart,
+      litEndNs: litStart + this.litDurationNs(),
+      displayPose,
+      app,
+      video,
+      appRotation,
+      videoRotation,
+      reprojection: sw.reprojection,
+      videoReprojection: sw.videoReprojection,
+      lensCorrection: sw.lensCorrection,
+      chromaCorrection: sw.chromaCorrection,
+      measured: false,
+    };
+    this.finalPoseAgeMs = (photonNs - nowNs) / NS_PER_MS;
+  }
+
+  /** A display refresh: the composed image goes to the panel, and the app is woken. */
+  private refresh(nowNs: number): void {
+    if (this.front && !this.front.measured) this.measure(this.front);
+    if (this.back) {
+      this.front = this.back;
+      this.back = null;
+    }
+    if (!this.appBusy) this.beginAppFrame(nowNs);
+    // Forget app finish times older than a second.
+    while (this.appFinishTimes.length && this.appFinishTimes[0] < nowNs - NS_PER_S) {
+      this.appFinishTimes.shift();
+    }
+  }
+
+  // ---------------------------------------------------------------------- frames
+
+  /** The app frame most recently finished. */
+  get latestApp(): AppFrame | null {
+    return this.newestApp;
+  }
+
+  /** The image the panel is showing now. */
+  get frontPanel(): PanelFrame | null {
+    return this.front;
+  }
+
+  /** The image composed for the next refresh, if the compositor has run. */
+  get backPanel(): PanelFrame | null {
+    return this.back;
+  }
+
+  // ----------------------------------------------------------------- measurement
+
+  /**
+   * Work out where a point drawn by the app ended up for the eye, in the head
+   * frame at the time the panel was lit, and compare it with where the real
+   * point was. Uses ground truth, so it is the simulator's measurement, not
+   * something the headset could know.
+   */
+  private measure(panel: PanelFrame): void {
+    panel.measured = true;
+    if (!panel.app) return;
+    const midNs = Math.round((panel.litStartNs + panel.litEndNs) / 2);
+    const trueHead = this.wearer.poseAt(midNs);
+    const probe = this.probe;
+    const eyeOffset = this.eyes[0].headFromEye;
+    const lens = this.profile.display.lens;
+
+    // Through the compositor and the lens: a direction in a layer's own render
+    // frame becomes a direction in the head frame when lit.
+    const shown = (dirInLayer: Float64Array, layerQ: ArrayLike<number>, reprojected: boolean) => {
+      let d = dirInLayer;
+      if (reprojected) {
+        // display frame ← layer frame
+        const R = relativeRotation(panel.displayPose.q, layerQ, m3.mat3());
+        d = m3.mulVec(R, d);
+      }
+      if (!panel.lensCorrection && d[2] < 0) {
+        // The compositor assumed an ideal lens; the real one stretches the image radially.
+        const tx = d[0] / -d[2],
+          ty = d[1] / -d[2];
+        const r = Math.hypot(tx, ty);
+        const k = r > 1e-9 ? lensDistort(lens, GREEN, r) / r : 1;
+        d = v3.normalize([tx * k, ty * k, -1]);
+      }
+      return d;
+    };
+
+    // The virtual point, as the app drew it.
+    // The app places its content with the tracker's idea of where the world is.
+    const appHead = pose.compose(this.tracker.worldFromLocal, panel.app.renderPose);
+    const appEye = pose.compose(appHead, eyeOffset);
+    const inApp = v3.normalize(pose.inverseTransformPoint(appEye, probe));
+    const hologram = shown(inApp, panel.app.renderPose.q, panel.reprojection);
+
+    // The real point, as it truly is when the light reaches the eye.
+    const trueEye = pose.compose(trueHead, eyeOffset);
+    const toProbe = pose.inverseTransformPoint(trueEye, probe);
+    const distance = v3.length(toProbe);
+    const reality = v3.normalize(toProbe);
+
+    // What the hologram should line up with: the real point seen directly, or
+    // the real point as the passthrough video shows it.
+    let reference = reality;
+    let lag = 0;
+    let videoAge = 0;
+    if (panel.video) {
+      const captureEye = pose.compose(panel.video.truePose, eyeOffset);
+      const inVideo = v3.normalize(pose.inverseTransformPoint(captureEye, probe));
+      reference = shown(inVideo, panel.video.trackedPose.q, panel.videoReprojection);
+      lag = angleBetween(reference, reality);
+      videoAge = (midNs - panel.video.captureNs) / NS_PER_MS;
+    }
+    const error = angleBetween(hologram, reference);
+
+    const i = this.statCount % HISTORY;
+    const arcmin = (180 * 60) / Math.PI;
+    this.regSamples[i] = error * arcmin;
+    this.regMm[i] = error * distance * 1000;
+    this.lagSamples[i] = lag * arcmin;
+    this.ageSamples[i] = (midNs - panel.app.beginNs) / NS_PER_MS;
+    this.videoAgeSamples[i] = videoAge;
+    this.repeatSamples[i] = panel.app.id === this.lastShownAppId ? 1 : 0;
+    this.lastShownAppId = panel.app.id;
+    this.statCount++;
+  }
+
+  private window(): number {
+    return Math.min(this.statCount, HISTORY, Math.round(this.profile.display.refreshHz));
+  }
+
+  private mean(samples: Float64Array): number {
+    const n = this.window();
+    if (n === 0) return 0;
+    let s = 0;
+    for (let k = 1; k <= n; k++) s += samples[(this.statCount - k + HISTORY * 2) % HISTORY];
+    return s / n;
+  }
+
+  /** How well virtual content has stayed in place over about the last second. */
+  get registration(): RegistrationStats {
+    const n = this.window();
+    let peak = 0;
+    for (let k = 1; k <= n; k++) {
+      peak = Math.max(peak, this.regSamples[(this.statCount - k + HISTORY * 2) % HISTORY]);
+    }
+    return {
+      arcmin: n ? this.regSamples[(this.statCount - 1) % HISTORY] : 0,
+      meanArcmin: this.mean(this.regSamples),
+      peakArcmin: peak,
+      meanMm: this.mean(this.regMm),
+      worldLagArcmin: this.mean(this.lagSamples),
+    };
+  }
+
+  get timing(): TimingStats {
+    return {
+      displayHz: this.profile.display.refreshHz,
+      appFps: this.appFinishTimes.length,
+      repeatedFraction: this.mean(this.repeatSamples),
+      appFrameAgeMs: this.mean(this.ageSamples),
+      finalPoseAgeMs: this.finalPoseAgeMs,
+      videoAgeMs: this.mean(this.videoAgeSamples),
+    };
+  }
+
+  // ------------------------------------------------------------------ simulation
+
+  /** Current simulated time, ns. */
+  get nowNs(): number {
+    return this.scheduler.nowNs;
+  }
+
+  /** Advance the whole simulation by a duration of simulated time. */
+  advance(durationNs: number): void {
+    this.scheduler.advanceBy(durationNs);
+  }
+}
+
+function angleBetween(a: ArrayLike<number>, b: ArrayLike<number>): number {
+  const c = v3.cross(a, b);
+  return Math.atan2(v3.length(c), v3.dot(a, b));
+}
